@@ -132,7 +132,7 @@ func TestEnrollMissingHostname(t *testing.T) {
 }
 
 func TestHeartbeatBadCredentials(t *testing.T) {
-        api, mux := testAPI(t)
+        _, mux := testAPI(t)
 
         rec := doJSON(t, mux, "POST", "/v1/enroll",
                 map[string]string{"X-Enroll-Key": "master-key"},
