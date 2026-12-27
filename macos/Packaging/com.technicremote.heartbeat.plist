@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Heartbeat LaunchDaemon template for the TechnicRemote enrollment flow.
+  install.sh renders __TAILREMOTE_BINARY__ and __TAILREMOTE_SETTINGS_PATH__
+  and installs the result into /Library/LaunchDaemons/.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.technicremote.heartbeat</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__TAILREMOTE_BINARY__</string>
+        <string>heartbeat</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>TAILREMOTE_SETTINGS_PATH</key>
+        <string>__TAILREMOTE_SETTINGS_PATH__</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>900</integer>
+</dict>
+</plist>

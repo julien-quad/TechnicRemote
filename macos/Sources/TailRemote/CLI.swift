@@ -54,6 +54,12 @@ enum TailRemoteCLI {
             code = runDirect(args: rest)
         case "wake":
             code = runWake(args: rest)
+        case "enroll":
+            code = runEnroll(args: rest)
+        case "heartbeat":
+            code = runHeartbeat()
+        case "leave":
+            code = runLeave()
         default:
             printHelp()
             code = 2
@@ -80,6 +86,10 @@ enum TailRemoteCLI {
           tailremote direct off              Disable Direct Network listener
           tailremote direct rotate-token     Generate a new Direct Network access token
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
+          tailremote enroll --server URL --key KEY [--hostname NAME]
+                                             Join the managed tailnet via the enrollment server
+          tailremote heartbeat               Send an enrollment heartbeat now
+          tailremote leave                   Leave the managed tailnet and log out of Tailscale
           tailremote --help                  Show this help message
 
         Troubleshooting & agent guide: https://tailremote.com/SKILL.md
@@ -418,6 +428,62 @@ enum TailRemoteCLI {
         } catch {
             return fail(error.localizedDescription)
         }
+    }
+
+    @inline(never)
+    private static func runEnroll(args: [String]) -> Int32 {
+        var server: String?
+        var key: String?
+        var hostname: String?
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            switch arg {
+            case "--server", "--key", "--hostname":
+                guard i + 1 < args.count else {
+                    return fail("Missing value after " + arg + ".")
+                }
+                let value = args[i + 1]
+                switch arg {
+                case "--server": server = value
+                case "--key": key = value
+                default: hostname = value
+                }
+                i += 2
+            case "--help", "-h":
+                puts("Usage: tailremote enroll --server URL --key KEY [--hostname NAME]")
+                return 0
+            default:
+                return fail("Unknown flag: " + arg)
+            }
+        }
+        guard let server, !server.isEmpty, let key, !key.isEmpty else {
+            return failC("Usage: tailremote enroll --server URL --key KEY [--hostname NAME]")
+        }
+        do {
+            let response = try Enrollment.enrollSync(server: server, key: key, hostname: hostname)
+            outKV("Tailnet:  ", response.tailnet)
+            puts("Enrolled. Heartbeats keep this Mac registered while TailRemote is installed.")
+            return 0
+        } catch {
+            return fail(error.localizedDescription)
+        }
+    }
+
+    @inline(never)
+    private static func runHeartbeat() -> Int32 {
+        if Enrollment.heartbeatSync() {
+            puts("Heartbeat: ok")
+            return 0
+        }
+        return fail("Heartbeat failed. Enroll first: tailremote enroll --server URL --key KEY")
+    }
+
+    @inline(never)
+    private static func runLeave() -> Int32 {
+        Enrollment.leaveSync()
+        puts("Left the managed tailnet and removed the enrollment state.")
+        return 0
     }
 
     // MARK: - Helpers

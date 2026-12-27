@@ -551,6 +551,23 @@ enum SettingsStore {
         }
     }
 
+    static func loadEnrollment(from url: URL = defaultURL) -> EnrollmentConfig {
+        guard let sub = readDictionary(from: url)["enrollment"] as? [String: Any] else {
+            return EnrollmentConfig()
+        }
+        return EnrollmentConfig(dictionary: sub) ?? EnrollmentConfig()
+    }
+
+    static func saveEnrollment(_ config: EnrollmentConfig, to url: URL = defaultURL) throws {
+        try update(at: url) { root in
+            if config.enabled || !config.deviceID.isEmpty {
+                root["enrollment"] = config.dictionary
+            } else {
+                root.removeValue(forKey: "enrollment")
+            }
+        }
+    }
+
     static func loadSkippedUpdateVersion(from url: URL = defaultURL) -> String? {
         readDictionary(from: url)["skippedUpdateVersion"] as? String
     }
