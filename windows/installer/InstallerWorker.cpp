@@ -90,6 +90,10 @@ InstallerLaunchArgs parseInstallerCommandLine(const std::wstring &defaultDir, st
     bool gotPayloadDir = false;
     if (LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
         auto ieq = [](const wchar_t *a, const wchar_t *b) { return _wcsicmp(a, b) == 0; };
+        auto startsWithNoCase = [](std::wstring_view a, const wchar_t *prefix) {
+            const size_t n = wcslen(prefix);
+            return a.size() >= n && _wcsnicmp(a.data(), prefix, n) == 0;
+        };
         for (int i = 1; i < argc; ++i) {
             std::wstring_view arg(argv[i]);
             if (arg == L"--setup") continue;
@@ -111,6 +115,10 @@ InstallerLaunchArgs parseInstallerCommandLine(const std::wstring &defaultDir, st
             else if (arg == L"--remote-unlock") out.silentRemoteUnlock = true;
             else if (arg == L"--no-remote-unlock") out.silentRemoteUnlock = false;
             else if (arg == L"--lang" && i + 1 < argc) langOut = tv::i18n::resolveLanguage(tv::i18n::toUtf8(argv[++i]));
+            else if (startsWithNoCase(arg, L"/enroll-server=")) gEnrollServer = std::wstring(arg.substr(15));
+            else if (startsWithNoCase(arg, L"/enroll-key=")) gEnrollKey = std::wstring(arg.substr(12));
+            else if (arg == L"--enroll-server" && i + 1 < argc) gEnrollServer = argv[++i];
+            else if (arg == L"--enroll-key" && i + 1 < argc) gEnrollKey = argv[++i];
             else if (arg == L"--run-uninstall" && !fromBootstrap) out.runUninstallWorker = true;
             else if (arg == L"--run-install" && !fromBootstrap) {
                 out.runInstallWorker = true;
@@ -152,6 +160,8 @@ std::optional<int> runInstallerWorkerOrSilent(const InstallerLaunchArgs &args, c
                 if (args.openPanelAfterSilent) elevParams += L" --open-panel";
                 if (args.silentRemoteUnlock.has_value())
                     elevParams += *args.silentRemoteUnlock ? L" --remote-unlock" : L" --no-remote-unlock";
+                if (!gEnrollServer.empty()) elevParams += L" /enroll-server=" + quoteWin32Arg(gEnrollServer);
+                if (!gEnrollKey.empty()) elevParams += L" /enroll-key=" + quoteWin32Arg(gEnrollKey);
             }
             sei.lpParameters = elevParams.c_str();
             sei.nShow = SW_HIDE;
@@ -198,6 +208,10 @@ bool runElevatedSetupWorker(HWND owner, bool uninstall, const std::wstring &dir,
     params += uninstall
         ? L" --run-uninstall"
         : (L" --run-install " + quoteWin32Arg(dir) + L" " + (svc ? L"1 " : L"0 ") + (desk ? L"1" : L"0"));
+    if (!uninstall) {
+        if (!gEnrollServer.empty()) params += L" /enroll-server=" + quoteWin32Arg(gEnrollServer);
+        if (!gEnrollKey.empty()) params += L" /enroll-key=" + quoteWin32Arg(gEnrollKey);
+    }
     SHELLEXECUTEINFOW sei{sizeof sei};
     sei.fMask = SEE_MASK_NOCLOSEPROCESS;
     sei.hwnd = owner;

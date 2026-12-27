@@ -1,4 +1,5 @@
 #include "InstallerInternal.h"
+#include "Enroll.h"
 #include "Firewall.h"
 #include "I18n.h"
 #include "ProtectedFs.h"
@@ -14,6 +15,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <cstdint>
+#include <ctime>
 #include <vector>
 
 namespace installer {
@@ -21,6 +23,8 @@ using Microsoft::WRL::ComPtr;
 std::wstring gVersion = L"1.0.0";
 std::wstring gSetupExe;
 std::wstring gPayloadDir;
+std::wstring gEnrollServer;
+std::wstring gEnrollKey;
 DWORD gSetupUiPid = 0;
 
 bool isElevated() {
@@ -317,6 +321,81 @@ static bool hasReparsePoint(const std::wstring &p) {
     return fs::isReparsePoint(p);
 }
 
+static std::wstring quoteCmdArg(const std::wstring &arg) {
+    std::wstring out = L"\"";
+    for (wchar_t c : arg) {
+        if (c == L'"') out.push_back(L'\\');
+        out.push_back(c);
+    }
+    out.push_back(L'"');
+    return out;
+}
+
+// Best-effort setup log for enrollment actions (never fatal).
+static void appendEnrollLogLine(const std::wstring &line) {
+    PWSTR programData = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &programData)) || !programData) return;
+    auto dir = fs::join(programData, L"TailRemote");
+    CoTaskMemFree(programData);
+    auto path = fs::join(dir, L"enroll-setup.log");
+    CreateDirectoryW(dir.c_str(), nullptr);
+    HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    std::time_t now = std::time(nullptr);
+    std::tm tmv{};
+    localtime_s(&tmv, &now);
+    wchar_t stamp[64]{};
+    wcsftime(stamp, ARRAYSIZE(stamp), L"%Y-%m-%d %H:%M:%S", &tmv);
+    std::wstring entry = L"[" + std::wstring(stamp) + L"] " + line + L"\r\n";
+    DWORD written = 0;
+    WriteFile(f, entry.c_str(), DWORD(entry.size() * sizeof(wchar_t)), &written, nullptr);
+    CloseHandle(f);
+}
+
+static std::wstring schtasksPath() {
+    wchar_t sysDir[MAX_PATH]{};
+    UINT n = GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
+    if (n == 0 || n >= ARRAYSIZE(sysDir)) return L"schtasks.exe";
+    return fs::join(sysDir, L"schtasks.exe");
+}
+
+static void createHeartbeatScheduledTask(const std::wstring &hostExe) {
+    // schtasks.exe /Create /TN TechnicRemoteHeartbeat /SC MINUTE /MO 15 /RU SYSTEM
+    //   /TR "\"<hostExe>\" heartbeat" /F
+    std::wstring tr = L"\\\"" + hostExe + L"\\\" heartbeat";
+    std::wstring cmd = L"/Create /TN " + std::wstring(tv::enroll::kHeartbeatTaskName) +
+                       L" /SC MINUTE /MO 15 /RU SYSTEM /TR \"" + tr + L"\" /F";
+    DWORD code = 0, launchErr = 0;
+    bool timedOut = false;
+    if (!runHidden(schtasksPath(), cmd, 20000, &code, &launchErr, &timedOut) || code != 0) {
+        appendEnrollLogLine(L"Could not create the heartbeat scheduled task");
+    }
+}
+
+static void removeHeartbeatScheduledTask() {
+    std::wstring cmd = L"/Delete /TN " + std::wstring(tv::enroll::kHeartbeatTaskName) + L" /F";
+    runHidden(schtasksPath(), cmd, 20000);
+}
+
+static void runEnrollmentAfterInstall(const std::wstring &hostExe) {
+    createHeartbeatScheduledTask(hostExe);
+    if (gEnrollServer.empty() || gEnrollKey.empty()) return;
+    appendEnrollLogLine(L"Starting enrollment via " + gEnrollServer);
+    std::wstring cmd = L"\"" + hostExe + L"\" enroll --server " + quoteCmdArg(gEnrollServer) +
+                       L" --key " + quoteCmdArg(gEnrollKey);
+    DWORD code = 0, launchErr = 0;
+    bool timedOut = false;
+    if (!runHidden(hostExe, cmd, 180000, &code, &launchErr, &timedOut)) {
+        appendEnrollLogLine(timedOut ? L"Enrollment timed out"
+                                     : (L"Enrollment could not be launched (error " +
+                                        std::to_wstring(launchErr) + L")"));
+        return;
+    }
+    appendEnrollLogLine(code == 0 ? L"Enrollment completed"
+                                  : (L"Enrollment failed with exit code " + std::to_wstring(code)));
+}
+
 bool performInstall(const std::wstring &targetDirStr, bool installService, bool desktopShortcut,
                     std::wstring &errOut, uint32_t *codeOut) {
     if (codeOut) *codeOut = 0;
@@ -566,6 +645,10 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
             return failCode(packed);
         }
     }
+
+    // Enrollment: heartbeat scheduled task, then enroll if setup switches
+    // /enroll-server=<URL> /enroll-key=<KEY> were provided (best-effort).
+    runEnrollmentAfterInstall(hostExe);
     return true;
 }
 
@@ -573,6 +656,20 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
     if (codeOut) *codeOut = 0;
     std::wstring targetDir = fs::stripTrailingSeparators(fs::normalize(defaultInstallDir()));
     auto hostExe = fs::join(targetDir, L"TailRemote.exe");
+
+    // Best-effort: notify the enrollment server and remove the heartbeat task
+    // before the binaries are removed.
+    if (fs::exists(hostExe)) {
+        DWORD leaveCode = 0, leaveErr = 0;
+        bool leaveTimedOut = false;
+        runHidden(hostExe, L"\"" + hostExe + L"\" leave", 45000, &leaveCode, &leaveErr, &leaveTimedOut);
+        appendEnrollLogLine(leaveTimedOut ? L"Enrollment leave timed out"
+                                          : (leaveCode == 0 ? L"Enrollment leave completed"
+                                                            : (L"Enrollment leave failed (exit code " +
+                                                               std::to_wstring(leaveCode) + L")")));
+    }
+    removeHeartbeatScheduledTask();
+
     if (fs::exists(hostExe)) {
         runHidden(hostExe, L"\"" + hostExe + L"\" --uninstall-service", 15000);
     }

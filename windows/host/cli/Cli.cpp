@@ -1,6 +1,7 @@
 #include "Cli.h"
 #include "CliInternal.h"
 #include "DirectNetwork.h"
+#include "Enroll.h"
 #include "HttpClient.h"
 #include "I18n.h"
 #include "SettingsStore.h"
@@ -88,6 +89,10 @@ void printHelp() {
         "  tailremote status                  Show host status, URL, displays, and online peers\n"
         "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
         "  tailremote update                  Check for updates and install if available\n"
+        "  tailremote enroll --server URL --key KEY [--hostname NAME]\n"
+        "                                     Enroll this device into a tailnet via the enrollment server\n"
+        "  tailremote heartbeat               Send an enrollment heartbeat\n"
+        "  tailremote leave                   Leave the tailnet and clear enrollment state\n"
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
@@ -331,6 +336,60 @@ int runDisplay(const std::vector<std::string>& args) {
     return 0;
 }
 
+int runEnroll(const std::vector<std::string>& args) {
+    std::string server, key, hostname;
+    for (size_t i = 2; i < args.size(); ++i) {
+        const auto& arg = args[i];
+        if ((arg == "--server" || arg == "--key" || arg == "--hostname") && i + 1 < args.size()) {
+            const bool isServer = (arg == "--server");
+            const bool isKey = (arg == "--key");
+            std::string val = args[++i];
+            if (isServer) server = std::move(val);
+            else if (isKey) key = std::move(val);
+            else hostname = std::move(val);
+        } else if (arg == "--help" || arg == "-h") {
+            std::fputs("Usage: tailremote enroll --server URL --key KEY [--hostname NAME]\n", stdout);
+            std::fflush(stdout);
+            return 0;
+        } else {
+            return fail("Unknown option `" + arg + "`. Expected --server, --key or --hostname.");
+        }
+    }
+    if (server.empty() || key.empty()) {
+        return fail("Usage: tailremote enroll --server URL --key KEY [--hostname NAME]");
+    }
+    auto res = enroll::Run(server, key, hostname);
+    if (!res.ok) {
+        return fail(res.error.empty() ? "Enrollment failed." : res.error);
+    }
+    std::fprintf(stdout, "Enrolled into %s (device %s, IP %s).\n",
+                 res.tailnet.c_str(), res.deviceId.c_str(), res.ip.c_str());
+    std::fflush(stdout);
+    return 0;
+}
+
+int runHeartbeat() {
+    std::string err;
+    if (!enroll::Heartbeat(err)) {
+        return fail(err.empty() ? "Could not send the enrollment heartbeat." : err);
+    }
+    std::fputs("Heartbeat sent.\n", stdout);
+    std::fflush(stdout);
+    return 0;
+}
+
+int runLeave() {
+    std::string err;
+    const bool ok = enroll::Leave(err);
+    if (!ok && !err.empty()) {
+        std::fprintf(stderr, "Warning: %s\n", err.c_str());
+        std::fflush(stderr);
+    }
+    std::fputs("Left the enrollment.\n", stdout);
+    std::fflush(stdout);
+    return ok ? 0 : 1;
+}
+
 int runWake(const std::vector<std::string>& args) {
     std::string target;
     std::string broadcastOverride;
@@ -435,6 +494,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
            cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
+           cmd == "enroll" || cmd == "heartbeat" || cmd == "leave" ||
            cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
@@ -458,6 +518,9 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "direct") return runDirect(args);
     if (cmd == "display") return runDisplay(args);
     if (cmd == "wake") return runWake(args);
+    if (cmd == "enroll") return runEnroll(args);
+    if (cmd == "heartbeat") return runHeartbeat();
+    if (cmd == "leave") return runLeave();
     printHelp();
     return 2;
 }

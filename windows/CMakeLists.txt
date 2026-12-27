@@ -128,6 +128,7 @@ endif()
 add_library(host STATIC
   host/DisplayModes.cpp
   host/transfer/DropTargetProbe.cpp
+  host/Enroll.cpp
   host/Host.cpp
   host/HostAuth.cpp
   host/HostRoutes.cpp
@@ -295,6 +296,10 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_tailnet_serve PRIVATE host host/json)
   add_test(NAME test_tailnet_serve COMMAND test_tailnet_serve)
 
+  add_executable(test_enroll tests/test_enroll.cpp)
+  target_link_libraries(test_enroll PRIVATE host)
+  add_test(NAME test_enroll COMMAND test_enroll)
+
   add_executable(test_session_bitrate tests/test_session_bitrate.cpp)
   target_link_libraries(test_session_bitrate PRIVATE host)
   add_test(NAME test_session_bitrate COMMAND test_session_bitrate)
@@ -324,7 +329,7 @@ if(TAILREMOTE_BUILD_TESTS)
   add_test(NAME test_wgc_seh COMMAND test_wgc_seh)
 
   if(MSVC)
-    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_stylus test_wheel test_tailnet_serve test_session_bitrate test_transfer_download test_privileged_boundaries test_peers_auth test_peer_discovery test_wgc_seh)
+    foreach(_tv_test test_json test_capture_fit test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_stylus test_wheel test_tailnet_serve test_enroll test_session_bitrate test_transfer_download test_privileged_boundaries test_peers_auth test_peer_discovery test_wgc_seh)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

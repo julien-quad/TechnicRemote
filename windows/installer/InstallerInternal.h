@@ -12,6 +12,8 @@ namespace installer {
 extern std::wstring gVersion;
 extern std::wstring gSetupExe;
 extern std::wstring gPayloadDir;
+extern std::wstring gEnrollServer;
+extern std::wstring gEnrollKey;
 extern DWORD gSetupUiPid;
 
 struct DeferredUninstallCleanup {
