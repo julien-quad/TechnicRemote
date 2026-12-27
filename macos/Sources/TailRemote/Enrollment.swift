@@ -142,6 +142,19 @@ struct EnrollmentError: LocalizedError {
     }
 }
 
+/// Blocking bridge used by the CLI to await async enrollment operations.
+private final class SyncBox<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Result<T, Error>?
+    func set(_ result: Result<T, Error>) { lock.withLock { value = result } }
+    func get() throws -> T {
+        guard let result = lock.withLock({ value }) else {
+            throw EnrollmentError("Enrollment operation did not complete.")
+        }
+        return try result.get()
+    }
+}
+
 enum Enrollment {
     static let enrollPath = "/v1/enroll"
     static let heartbeatPath = "/v1/heartbeat"
@@ -311,7 +324,7 @@ enum Enrollment {
 
     // MARK: - Synchronous bridges (CLI)
 
-    static func enrollSync(server: String, key: String, hostname: String?) throws {
+    static func enrollSync(server: String, key: String, hostname: String?) throws -> EnrollmentServerResponse {
         try awaitSync { try await enroll(server: server, key: key, hostname: hostname) }
     }
 
@@ -324,18 +337,7 @@ enum Enrollment {
     }
 
     private static func awaitSync<T: Sendable>(_ op: @escaping @Sendable () async throws -> T) throws -> T {
-        final class Box: @unchecked Sendable {
-            private let lock = NSLock()
-            private var value: Result<T, Error>?
-            func set(_ result: Result<T, Error>) { lock.withLock { value = result } }
-            func get() throws -> T {
-                guard let result = lock.withLock({ value }) else {
-                    throw EnrollmentError("Enrollment operation did not complete.")
-                }
-                return try result.get()
-            }
-        }
-        let box = Box()
+        let box = SyncBox<T>()
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached(priority: .userInitiated) {
             do { box.set(.success(try await op())) }
