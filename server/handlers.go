@@ -335,14 +335,34 @@ func (a *API) handleAdminList(w http.ResponseWriter, r *http.Request) {
                 return
         }
         devs := a.store.List()
-        // Never expose secret hashes to the admin API.
+        // Never expose secret hashes to the admin API: build an explicit
+        // projection instead of marshaling Device directly.
         type adminDevice struct {
-                Device
-                SecretHash string `json:"-"`
+                ID           string    `json:"id"`
+                Hostname     string    `json:"hostname"`
+                OS           string    `json:"os"`
+                Arch         string    `json:"arch"`
+                AppVersion   string    `json:"app_version"`
+                TSDeviceID   string    `json:"tailscale_device_id,omitempty"`
+                CreatedAt    time.Time `json:"created_at"`
+                LastSeen     time.Time `json:"last_seen"`
+                Deleted      bool      `json:"deleted"`
+                DeleteReason string    `json:"delete_reason,omitempty"`
         }
         out := make([]adminDevice, 0, len(devs))
         for _, d := range devs {
-                out = append(out, adminDevice{Device: d})
+                out = append(out, adminDevice{
+                        ID:           d.ID,
+                        Hostname:     d.Hostname,
+                        OS:           d.OS,
+                        Arch:         d.Arch,
+                        AppVersion:   d.AppVersion,
+                        TSDeviceID:   d.TSDeviceID,
+                        CreatedAt:    d.CreatedAt,
+                        LastSeen:     d.LastSeen,
+                        Deleted:      d.Deleted,
+                        DeleteReason: d.DeleteReason,
+                })
         }
         writeJSON(w, http.StatusOK, map[string]any{"devices": out})
 }

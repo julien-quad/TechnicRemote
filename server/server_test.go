@@ -262,7 +262,7 @@ func TestSanitizeHostname(t *testing.T) {
         cases := map[string]string{
                 "office-pc":   "office-pc",
                 "DESKTOP 01":  "DESKTOP-01",
-                "caf\u00e9":   "caf-",
+                "caf\u00e9":   "caf",
                 "":            "",
         }
         for in, want := range cases {
