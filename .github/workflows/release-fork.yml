@@ -1,0 +1,245 @@
+name: Release (TechnicRemote fork)
+
+# Fork release pipeline: builds Windows / Linux / macOS artifacts and
+# publishes them on a GitHub Release. Unlike the upstream release.yml,
+# it needs NO external secrets: artifacts are unsigned (no SignPath,
+# no Apple notarization, no Cloudflare R2).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 2.5.1)'
+        required: true
+      draft:
+        description: 'Create the release as a draft'
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  ESBUILD_VERSION: '0.28.2'
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -n "$INPUT_VERSION" ]]; then
+            V="$INPUT_VERSION"
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(grep -oP 'set\(TAILREMOTE_VERSION\s+\K"[^"]+"' windows/CMakeLists.txt | head -1 | tr -d '"')"
+          fi
+          [[ -n "$V" ]] || { echo "No version resolved" >&2; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    needs: version
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Mbed TLS (Windows x64)
+        uses: actions/cache@v4
+        with:
+          path: tailrtc/.deps/mbedtls-min
+          key: mbedtls-win-x64-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
+
+      - name: Install esbuild for AST web minification
+        shell: pwsh
+        run: |
+          npm install -g --ignore-scripts "esbuild@$env:ESBUILD_VERSION" terser@5.44.1
+          $npmRoot = (npm root -g).Trim()
+          $resolved = Join-Path $npmRoot 'esbuild\node_modules\@esbuild\win32-x64\esbuild.exe'
+          if (-not (Test-Path -LiteralPath $resolved)) {
+            $resolved = Join-Path $npmRoot '@esbuild\win32-x64\esbuild.exe'
+          }
+          if (-not (Test-Path -LiteralPath $resolved)) { throw "Pinned esbuild binary not found under $npmRoot" }
+          "ESBUILD_PATH=$resolved" >> $env:GITHUB_ENV
+
+      - name: Build unsigned Windows x64 binaries and tests
+        id: build
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $out = (& ./windows/build.ps1 -Architecture x64 -Version "$env:VERSION" -Cache "$env:RUNNER_TEMP\TailRemoteBuild" -UnitTests -HttpTests | Select-Object -Last 1)
+          if (-not (Test-Path -LiteralPath (Join-Path $out 'TailRemote.exe'))) { throw "TailRemote.exe not found in $out" }
+          "out_dir=$out" >> $env:GITHUB_OUTPUT
+          "build_dir=$(Split-Path -Parent $out)" >> $env:GITHUB_OUTPUT
+          "cache=$env:RUNNER_TEMP\TailRemoteBuild" >> $env:GITHUB_OUTPUT
+
+      - name: Run Windows unit and HTTP contract tests
+        shell: pwsh
+        env:
+          BUILD_DIR: ${{ steps.build.outputs.build_dir }}
+          OUT_DIR: ${{ steps.build.outputs.out_dir }}
+        run: |
+          python -m pip install --disable-pip-version-check -r windows/requirements-release.txt
+          ctest --test-dir "$env:BUILD_DIR" -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { throw 'Windows unit tests failed' }
+          $httpHost = Join-Path "$env:OUT_DIR" 'tailremote-http-test.exe'
+          python tests/windows/test_http_contract.py --host "$httpHost"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
+
+      - name: Package unsigned Windows x64 release artifacts
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          CACHE: ${{ steps.build.outputs.cache }}
+        run: |
+          ./windows/release.ps1 -Architecture x64 -Version "$env:VERSION" -Cache "$env:CACHE" -SkipBuild
+          python windows/tests/verify_packaged_release.py "dist/TailRemote-$env:VERSION-windows-x64-setup.exe" "dist/TailRemote-$env:VERSION-windows-x64.zip"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows packaged release verification failed' }
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            dist/TailRemote-${{ needs.version.outputs.version }}-windows-x64-setup.exe
+            dist/TailRemote-${{ needs.version.outputs.version }}-windows-x64.zip
+          if-no-files-found: error
+
+  linux-deb:
+    name: Linux .deb (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Debian/Ubuntu build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config \
+            libwayland-dev libdrm-dev wayland-protocols libpipewire-0.3-dev \
+            libssl-dev libpam0g-dev libsystemd-dev libei-dev libx264-dev libopenh264-7 \
+            libxkbcommon0 python3 dpkg-dev binutils
+
+      - name: Build and test Linux host
+        run: |
+          cmake -S linux -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-linux --parallel
+          ctest --test-dir build-linux --output-on-failure
+
+      - name: Package and verify .deb
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ./linux/packaging/deb/build-deb.sh \
+            --binary build-linux/tailremote \
+            --version "$VERSION" \
+            --arch "${{ matrix.arch }}" \
+            --out-dir dist
+          dpkg-deb --info "dist/tailremote_${VERSION}_${{ matrix.arch }}.deb"
+          dpkg-deb --contents "dist/tailremote_${VERSION}_${{ matrix.arch }}.deb"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb-${{ matrix.arch }}
+          path: dist/tailremote_${{ needs.version.outputs.version }}_${{ matrix.arch }}.deb
+          if-no-files-found: error
+
+  macos:
+    name: macOS arm64 (unsigned)
+    runs-on: macos-15
+    needs: version
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Mbed TLS (macOS)
+        uses: actions/cache@v4
+        with:
+          path: tailrtc/.deps/mbedtls-min
+          key: mbedtls-macos-${{ runner.arch }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
+
+      - name: Install esbuild for web minification
+        run: npm install -g --ignore-scripts "esbuild@$ESBUILD_VERSION" terser@5.44.1
+
+      - name: Build minimal Mbed TLS 3.6.x
+        run: ./tailrtc/scripts/build_mbedtls_min.sh
+
+      - name: Build TailRemote.app (unsigned)
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ./macos/build.sh --release
+          app="macos/.build/TailRemote.app"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$app/Contents/Info.plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$app/Contents/Info.plist" 2>/dev/null || true
+          ditto -c -k --sequesterRsrc --keepParent "$app" "TailRemote-${VERSION}-macos-arm64.zip"
+          shasum -a 256 "TailRemote-${VERSION}-macos-arm64.zip"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: TailRemote-${{ needs.version.outputs.version }}-macos-arm64.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [version, windows, linux-deb, macos]
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release
+        run: |
+          ls -la
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        run: |
+          args=( "$TAG" "release/*" --title "TechnicRemote v$VERSION" --target "$GITHUB_SHA" )
+          if [[ "${{ inputs.draft || 'false' }}" == "true" ]]; then args+=( --draft ); fi
+          gh release create "${args[@]}" \
+            --notes "TechnicRemote fork release v$VERSION.
+
+          **Windows**: \`TailRemote-$VERSION-windows-x64-setup.exe\` (installateur, non signé) et \`.zip\` portable.
+          **Linux**: \`tailremote_$VERSION_amd64.deb\` / \`tailremote_$VERSION_arm64.deb\` (Debian/Ubuntu).
+          **macOS**: \`TailRemote-$VERSION-macos-arm64.zip\` (Apple Silicon, non signé — clic droit puis Ouvrir au premier lancement).
+
+          Ajouts du fork : enrôlement Tailscale automatique (\`tailremote enroll --server URL --key KEY\`),
+          heartbeat 15 min tant que l'appli est installée, sortie du tailnet à la désinstallation.
+          Voir docs/ENROLLMENT.md et docs/VPS-DEPLOY.md.
+
+          SHA256 : voir \`SHA256SUMS.txt\`."
