@@ -1,0 +1,22 @@
+[Unit]
+Description=TechnicRemote Tailscale enrollment server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=technic-enroll
+Group=technic-enroll
+ExecStart=/usr/local/bin/technicremote-enrollment
+Environment=TRS_LISTEN=127.0.0.1:8446
+EnvironmentFile=-/etc/default/technicremote-enrollment
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/technicremote-enrollment
+WorkingDirectory=/var/lib/technicremote-enrollment
+
+[Install]
+WantedBy=multi-user.target
