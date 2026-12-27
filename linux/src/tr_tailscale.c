@@ -146,6 +146,11 @@ bool tr_tailscale_is_installed(void) {
     return resolve_trusted_tailscale_bin(ts_bin, sizeof(ts_bin));
 }
 
+bool tr_tailscale_resolve_bin(char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    return resolve_trusted_tailscale_bin(out, cap);
+}
+
 #ifdef TR_TAILSCALE_TEST_HOOKS
 #define TR_TS_TESTABLE
 #else
@@ -231,6 +236,8 @@ TR_TS_TESTABLE int tr_tailscale_query_with_bin(const char *ts_bin, tr_ts_status_
     if (tr_jv_is_obj(self)) {
         snprintf(out->hostname, sizeof(out->hostname), "%s",
                  tr_jv_str(tr_jv_get(self, "HostName"), ""));
+        snprintf(out->self_id, sizeof(out->self_id), "%s",
+                 tr_jv_str(tr_jv_get(self, "ID"), ""));
         snprintf(out->dns, sizeof(out->dns), "%s",
                  tr_jv_str(tr_jv_get(self, "DNSName"), ""));
         strip_trailing_dot(out->dns);

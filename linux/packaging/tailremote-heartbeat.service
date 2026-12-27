@@ -1,0 +1,10 @@
+[Unit]
+Description=TechnicRemote enrollment heartbeat
+Documentation=https://github.com/LewisOrton/tailremote
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/usr/bin/tailremote
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/tailremote heartbeat

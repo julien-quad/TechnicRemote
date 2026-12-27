@@ -633,3 +633,71 @@ bool tr_settings_load_or_create_device_id(char *out, size_t cap) {
     pthread_mutex_unlock(&g_device_id_mu);
     return ok;
 }
+
+static void parse_enrollment_from_doc(const tr_jv_t *root, tr_enroll_settings_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (!root) return;
+    const tr_jv_t *en = tr_jv_get(root, "enrollment");
+    if (!tr_jv_is_obj(en)) return;
+    out->enabled = tr_jv_bool(tr_jv_get(en, "enabled"), false);
+    snprintf(out->server, sizeof(out->server), "%s",
+             tr_jv_str(tr_jv_get(en, "server"), ""));
+    snprintf(out->device_id, sizeof(out->device_id), "%s",
+             tr_jv_str(tr_jv_get(en, "device_id"), ""));
+    snprintf(out->device_secret, sizeof(out->device_secret), "%s",
+             tr_jv_str(tr_jv_get(en, "device_secret"), ""));
+    snprintf(out->tailscale_device_id, sizeof(out->tailscale_device_id), "%s",
+             tr_jv_str(tr_jv_get(en, "tailscale_device_id"), ""));
+    out->last_heartbeat = tr_jv_i64(tr_jv_get(en, "last_heartbeat"), 0);
+}
+
+bool tr_settings_load_enrollment(tr_enroll_settings_t *out) {
+    if (!out) return false;
+    tr_jv_t *root = read_settings_doc();
+    parse_enrollment_from_doc(root, out);
+    tr_json_free(root);
+    return true;
+}
+
+bool tr_settings_save_enrollment(const tr_enroll_settings_t *cfg) {
+    if (!cfg) return false;
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_jb_t jb;
+    tr_jb_init(&jb, 512);
+    tr_jb_obj_begin(&jb);
+    copy_other_root_keys(&jb, root, "enrollment", NULL);
+    tr_jb_kv_obj_begin(&jb, "enrollment");
+    tr_jb_kv_bool(&jb, "enabled", cfg->enabled);
+    tr_jb_kv_str(&jb, "server", cfg->server);
+    tr_jb_kv_str(&jb, "device_id", cfg->device_id);
+    tr_jb_kv_str(&jb, "device_secret", cfg->device_secret);
+    tr_jb_kv_str(&jb, "tailscale_device_id", cfg->tailscale_device_id);
+    tr_jb_kv_int(&jb, "last_heartbeat", cfg->last_heartbeat);
+    tr_jb_obj_end(&jb);
+    tr_jb_obj_end(&jb);
+    tr_json_free(root);
+    bool ok = write_jb_atomic_locked(path, &jb);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+bool tr_settings_clear_enrollment(void) {
+    char path[PATH_MAX];
+    if (!tr_settings_path(path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    tr_jv_t *root = read_settings_doc();
+    tr_jb_t jb;
+    tr_jb_init(&jb, 512);
+    tr_jb_obj_begin(&jb);
+    copy_other_root_keys(&jb, root, "enrollment", NULL);
+    tr_jb_obj_end(&jb);
+    tr_json_free(root);
+    bool ok = write_jb_atomic_locked(path, &jb);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}

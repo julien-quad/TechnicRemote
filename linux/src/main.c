@@ -2,6 +2,7 @@
 #include "tr_capture.h"
 #include "tr_encoder.h"
 #include "host/tr_host.h"
+#include "tr_enroll.h"
 #include "tr_json.h"
 #include "tr_omarchy.h"
 #include "panel/tr_panel.h"
@@ -76,6 +77,10 @@ static void print_help(void) {
         "  tailremote direct status           Show Direct Network status and share URLs\n"
         "  tailremote direct token            Print the Direct Network access token\n"
         "  tailremote update [--check]        Check for updates and install if available\n"
+        "  tailremote enroll --server URL --key KEY [--hostname NAME]\n"
+        "                                     Join the managed tailnet (run as root: sudo tailremote enroll)\n"
+        "  tailremote heartbeat               Send enrollment heartbeat (silent, for systemd timer/cron)\n"
+        "  tailremote leave                   Leave the managed tailnet and clear enrollment state\n"
         "  tailremote wake <peer|mac> [--broadcast <ip>]\n"
         "                                     Send Wake-on-LAN packet to an offline peer or MAC\n"
         "  tailremote panel [options]         Open the native Wayland / Omarchy Hub UI\n"
@@ -664,6 +669,86 @@ static int cmd_panel(int argc, char **argv) {
     return tr_panel_run(&cfg);
 }
 
+static void print_enroll_usage(FILE *stream) {
+    fprintf(stream, "Usage: tailremote enroll --server URL --key KEY [--hostname NAME]\n");
+}
+
+static int cmd_enroll(int argc, char **argv) {
+    const char *server = NULL;
+    const char *key = NULL;
+    const char *hostname = NULL;
+
+    for (int i = 0; i < argc; ++i) {
+        if (strcmp(argv[i], "--server") == 0 && i + 1 < argc) {
+            server = argv[++i];
+        } else if (strcmp(argv[i], "--key") == 0 && i + 1 < argc) {
+            key = argv[++i];
+        } else if (strcmp(argv[i], "--hostname") == 0 && i + 1 < argc) {
+            hostname = argv[++i];
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            print_enroll_usage(stdout);
+            return 0;
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            print_enroll_usage(stderr);
+            return 1;
+        }
+    }
+
+    if (!server || !key) {
+        print_enroll_usage(stderr);
+        return 1;
+    }
+
+    char local_hostname[128] = {0};
+    if (!hostname) {
+        if (gethostname(local_hostname, sizeof(local_hostname) - 1) != 0 || !local_hostname[0]) {
+            snprintf(local_hostname, sizeof(local_hostname), "unknown");
+        }
+        hostname = local_hostname;
+    }
+
+    char err[512] = {0};
+    if (tr_enroll_run(server, key, hostname, err, sizeof(err)) != 0) {
+        fprintf(stderr, "Error: %s\n", err[0] ? err : "Enrollment failed");
+        return 1;
+    }
+
+    tr_ts_status_t st;
+    memset(&st, 0, sizeof(st));
+    if (tr_tailscale_query(&st, TR_TS_DEFAULT_HTTPS_PORT) == 0) {
+        printf("Enrolled in tailnet\n");
+        printf("  Hostname:       %s\n", hostname);
+        if (st.ipv4[0]) printf("  Tailscale IPv4: %s\n", st.ipv4);
+        if (st.ipv6[0]) printf("  Tailscale IPv6: %s\n", st.ipv6);
+        if (st.dns[0]) printf("  DNS name:       %s\n", st.dns);
+        tr_ts_status_free(&st);
+    } else {
+        printf("Enrolled. The heartbeat timer keeps this machine registered.\n");
+    }
+    return 0;
+}
+
+static int cmd_leave(int argc, char **argv) {
+    for (int i = 0; i < argc; ++i) {
+        if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("Usage: tailremote leave\n");
+            return 0;
+        }
+        fprintf(stderr, "Unknown option: %s\n", argv[i]);
+        return 1;
+    }
+
+    int rc = tr_enroll_leave();
+    if (rc == 0) {
+        printf("Left the managed tailnet and cleared enrollment state.\n");
+    } else {
+        fprintf(stderr, "Warning: enrollment server did not acknowledge leave; "
+                        "local state cleared.\n");
+    }
+    return rc;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         const char *wl = getenv("WAYLAND_DISPLAY");
@@ -697,6 +782,15 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "wake") == 0) {
         return tr_cli_cmd_wake(argc - 2, argv + 2);
+    }
+    if (strcmp(argv[1], "enroll") == 0) {
+        return cmd_enroll(argc - 2, argv + 2);
+    }
+    if (strcmp(argv[1], "heartbeat") == 0) {
+        return tr_enroll_heartbeat();
+    }
+    if (strcmp(argv[1], "leave") == 0) {
+        return cmd_leave(argc - 2, argv + 2);
     }
     if (strcmp(argv[1], "panel") == 0) {
         return cmd_panel(argc - 2, argv + 2);

@@ -31,6 +31,7 @@ typedef struct {
     bool available;
     bool running;
     char backend_state[64];
+    char self_id[64];       /* Numeric self node ID from `tailscale status --json` */
     char hostname[128];
     char dns[256];          /* MagicDNS name without trailing dot */
     char ipv4[64];          /* Primary Tailscale IPv4 (100.x.y.z) */
@@ -43,6 +44,10 @@ typedef struct {
 } tr_ts_status_t;
 
 bool tr_tailscale_is_installed(void);
+
+/* Resolve the trusted tailscale CLI binary path (root-owned, unwritable parents).
+ * Returns false if no trusted binary was found. */
+bool tr_tailscale_resolve_bin(char *out, size_t cap);
 
 /* Status objects must be zero-initialized. Free owned peers after use. */
 void tr_ts_status_free(tr_ts_status_t *status);

@@ -85,6 +85,19 @@ typedef struct {
     bool measure_latency;
 } tr_curl_probe_opts_t;
 
+/* Blocking JSON POST request. Response body is truncated to sizeof(response)-1. */
+typedef struct {
+    const char *url;
+    const char *body;            /* Request body (e.g. JSON); NULL sends empty body */
+    size_t body_len;             /* 0 = strlen(body) */
+    const char *const *headers;  /* NULL-terminated "Name: value" strings, may be NULL */
+    long timeout_ms;             /* 0 = 15000 */
+    char response[8192];
+    size_t response_len;
+    long http_code;              /* 0 on transport failure */
+    bool ok;                     /* true if the transfer completed (any HTTP status) */
+} tr_curl_request_t;
+
 /* Thread-safe one-time loader for libcurl; returns NULL if unavailable. */
 const tr_curl_api_t *tr_curl_get(void);
 
@@ -94,6 +107,9 @@ size_t tr_curl_write_buf_cb(char *ptr, size_t size, size_t nmemb, void *userdata
 /* Run concurrent HTTPS GET probes via curl_multi. */
 bool tr_curl_probe_urls(tr_curl_probe_item_t *items, size_t count,
                         const tr_curl_probe_opts_t *opts);
+
+/* Blocking POST (typically JSON) with optional custom headers. Returns req->ok. */
+bool tr_curl_post_json(tr_curl_request_t *req);
 
 #ifdef __cplusplus
 }

@@ -129,6 +129,7 @@ set(TR_LINUX_SOURCES
   src/util/tr_hypr.c
   src/tr_settings.c
   src/tr_tailscale.c
+  src/tr_enroll.c
   src/transfer/tr_transfer.c
   src/transfer/tr_transfer_clipboard.c
   src/transfer/tr_transfer_export.c
@@ -505,6 +506,28 @@ if(BUILD_TESTING)
     $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
   )
   add_test(NAME test_tailscale COMMAND test_tailscale)
+
+  add_executable(test_enroll
+    tests/test_enroll.c
+    src/tr_enroll.c
+    src/tr_settings.c
+    src/tr_tailscale.c
+    src/tr_json.c
+    src/tr_proc.c
+    src/util/tr_proc_spawn.c
+    src/util/tr_curl.c
+  )
+  target_include_directories(test_enroll PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  target_compile_definitions(test_enroll PRIVATE _GNU_SOURCE TAILREMOTE_VERSION="0.0.0-test")
+  target_compile_options(test_enroll PRIVATE
+    -Wall -Wextra -Werror
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
+  )
+  target_link_libraries(test_enroll PRIVATE dl pthread)
+  add_test(NAME test_enroll COMMAND test_enroll)
 
   add_executable(test_serve_error_log
     tests/test_serve_error_log.c

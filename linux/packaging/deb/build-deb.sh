@@ -107,6 +107,10 @@ fi
 
 install -Dm644 "${SOURCE_DIR}/linux/packaging/tailremote-host.service" \
     "${STAGE_DIR}/usr/lib/systemd/user/tailremote-host.service"
+install -Dm644 "${SOURCE_DIR}/linux/packaging/tailremote-heartbeat.service" \
+    "${STAGE_DIR}/usr/lib/systemd/system/tailremote-heartbeat.service"
+install -Dm644 "${SOURCE_DIR}/linux/packaging/tailremote-heartbeat.timer" \
+    "${STAGE_DIR}/usr/lib/systemd/system/tailremote-heartbeat.timer"
 install -Dm755 "${SOURCE_DIR}/linux/packaging/waybar-tailremote.sh" \
     "${STAGE_DIR}/usr/share/tailremote/waybar-tailremote.sh"
 install -Dm644 "${SOURCE_DIR}/linux/packaging/tailremote.desktop" \
@@ -196,9 +200,37 @@ if [ "$1" = "configure" ]; then
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
     fi
+
+    # Automatic enrollment: /etc/default/technicremote may carry ENROLL_SERVER / ENROLL_KEY.
+    if [ -f /etc/default/technicremote ]; then
+        ENROLL_SERVER=""
+        ENROLL_KEY=""
+        . /etc/default/technicremote 2>/dev/null || true
+        if [ -n "${ENROLL_SERVER:-}" ] && [ -n "${ENROLL_KEY:-}" ]; then
+            /usr/bin/tailremote enroll --server "$ENROLL_SERVER" --key "$ENROLL_KEY" || true
+            if command -v systemctl >/dev/null 2>&1; then
+                systemctl enable --now tailremote-heartbeat.timer >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
 fi
 EOF
 chmod 0755 "${STAGE_DIR}/DEBIAN/postinst"
+
+cat > "${STAGE_DIR}/DEBIAN/prerm" <<'EOF'
+#!/bin/sh
+set -e
+
+# On package removal (NOT on upgrade) leave the tailnet and stop the heartbeat timer.
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl stop tailremote-heartbeat.timer >/dev/null 2>&1 || true
+        systemctl disable tailremote-heartbeat.timer >/dev/null 2>&1 || true
+    fi
+    /usr/bin/tailremote leave >/dev/null 2>&1 || true
+fi
+EOF
+chmod 0755 "${STAGE_DIR}/DEBIAN/prerm"
 
 cat > "${STAGE_DIR}/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
@@ -211,6 +243,10 @@ if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
     fi
+fi
+
+if [ "$1" = "purge" ]; then
+    rm -f /etc/default/technicremote || true
 fi
 EOF
 chmod 0755 "${STAGE_DIR}/DEBIAN/postrm"

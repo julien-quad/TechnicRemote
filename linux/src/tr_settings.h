@@ -14,6 +14,16 @@ extern "C" {
 #define TR_LOCAL_KEY_HEADER "X-TailRemote-Local"
 #define TR_LOCAL_KEY_BYTES 32
 #define TR_LOCAL_KEY_HEX_LEN (TR_LOCAL_KEY_BYTES * 2)
+#define TR_ENROLL_SERVER_MAX 256
+
+typedef struct {
+    bool enabled;
+    char server[TR_ENROLL_SERVER_MAX];
+    char device_id[64];
+    char device_secret[65];
+    char tailscale_device_id[64];
+    int64_t last_heartbeat;
+} tr_enroll_settings_t;
 
 typedef struct {
     bool enabled;
@@ -45,6 +55,12 @@ bool tr_settings_save_share_tab_is_direct(bool is_direct);
 
 bool tr_settings_is_valid_device_id(const char *s);
 bool tr_settings_load_or_create_device_id(char *out, size_t cap);
+
+/* Enrollment (auto-join tailnet) state under the root "enrollment" key.
+ * Never stores the master enrollment key nor the Tailscale auth key. */
+bool tr_settings_load_enrollment(tr_enroll_settings_t *out);
+bool tr_settings_save_enrollment(const tr_enroll_settings_t *cfg);
+bool tr_settings_clear_enrollment(void);
 
 #ifdef __cplusplus
 }

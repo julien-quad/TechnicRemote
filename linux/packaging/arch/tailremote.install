@@ -1,6 +1,8 @@
 post_install() {
     printf '==> Enable the user service with: systemctl --user enable --now tailremote-host.service\n'
     printf '==> If a host firewall is active, allow TailRemote traffic: tcp:7443 + ephemeral WebRTC UDP on tailscale0 (or Direct-mode TCP + WebRTC UDP).\n'
+    printf '==> For managed enrollment (requires root), run: sudo tailremote enroll --server URL --key KEY\n'
+    printf '==> Then enable the heartbeat timer with: systemctl enable --now tailremote-heartbeat.timer\n'
 }
 
 post_upgrade() {

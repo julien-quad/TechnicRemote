@@ -112,6 +112,54 @@ static bool probe_start_slot(const tr_curl_api_t *curl, void *multi, probe_slot_
     return true;
 }
 
+bool tr_curl_post_json(tr_curl_request_t *req) {
+    if (!req || !req->url || !req->url[0]) return false;
+    req->response[0] = '\0';
+    req->response_len = 0;
+    req->http_code = 0;
+    req->ok = false;
+
+    const tr_curl_api_t *curl = tr_curl_get();
+    if (!curl) return false;
+
+    void *easy = curl->easy_init();
+    if (!easy) return false;
+
+    tr_curl_buf_t buf = { .buf = req->response, .cap = sizeof(req->response), .len = 0 };
+
+    size_t body_len = req->body_len ? req->body_len : (req->body ? strlen(req->body) : 0);
+    void *header_list = NULL;
+    if (req->headers) {
+        for (size_t i = 0; req->headers[i]; ++i) {
+            header_list = curl->slist_append(header_list, req->headers[i]);
+        }
+    }
+
+    (void)curl->easy_setopt(easy, TR_CURLOPT_URL, req->url);
+    (void)curl->easy_setopt(easy, TR_CURLOPT_POST, 1L);
+    (void)curl->easy_setopt(easy, TR_CURLOPT_POSTFIELDS, req->body ? req->body : "");
+    (void)curl->easy_setopt(easy, TR_CURLOPT_POSTFIELDSIZE, (long)body_len);
+    (void)curl->easy_setopt(easy, TR_CURLOPT_HTTPHEADER, header_list);
+    (void)curl->easy_setopt(easy, TR_CURLOPT_WRITEFUNCTION, tr_curl_write_buf_cb);
+    (void)curl->easy_setopt(easy, TR_CURLOPT_WRITEDATA, &buf);
+    (void)curl->easy_setopt(easy, TR_CURLOPT_FOLLOWLOCATION, 0L);
+    (void)curl->easy_setopt(easy, TR_CURLOPT_NOSIGNAL, 1L);
+    (void)curl->easy_setopt(easy, TR_CURLOPT_PROXY, "");
+    long to_ms = req->timeout_ms > 0 ? req->timeout_ms : 15000L;
+    (void)curl->easy_setopt(easy, TR_CURLOPT_CONNECTTIMEOUT_MS, to_ms < 5000L ? to_ms : 5000L);
+    (void)curl->easy_setopt(easy, TR_CURLOPT_TIMEOUT_MS, to_ms);
+
+    int rc = curl->easy_perform(easy);
+    (void)curl->easy_getinfo(easy, TR_CURLINFO_RESPONSE_CODE, &req->http_code);
+
+    if (header_list) curl->slist_free_all(header_list);
+    curl->easy_cleanup(easy);
+
+    req->response_len = buf.len;
+    req->ok = (rc == 0);
+    return req->ok;
+}
+
 bool tr_curl_probe_urls(tr_curl_probe_item_t *items, size_t count,
                         const tr_curl_probe_opts_t *opts) {
     if (!items || count == 0) return false;
