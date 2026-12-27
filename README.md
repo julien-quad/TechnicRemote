@@ -12,6 +12,17 @@
 
 **[Website](https://tailremote.com)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/docs)** &nbsp;·&nbsp; **[#1 Benchmark](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac Benchmark](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[Support](https://buymeacoffee.com/lewisorton)**
 
+> **Fork « TechnicRemote »** — usage personnel (julien-quad).
+> Ajoute l'**enrôlement Tailscale automatique** : installer l'application sur
+> un PC le fait rejoindre le tailnet tout seul (aucun identifiant, aucun client
+> Tailscale à configurer à la main), et désinstaller l'application retire la
+> machine du tailnet. Le serveur d'enrôlement (Go, `server/`) est prévu pour le
+> VPS `assistance.technic-informatique.fr` — port `8446`.
+> Documentation : [`docs/ENROLLMENT.md`](docs/ENROLLMENT.md) et
+> [`docs/VPS-DEPLOY.md`](docs/VPS-DEPLOY.md). Tout le reste est identique à
+> [TailRemote](https://github.com/LewisOrton/tailremote) d'origine.
+
+
 <sub>
 <b>English</b> ·
 <a href="docs/i18n/README.zh-CN.md">简体中文</a> ·
