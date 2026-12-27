@@ -142,6 +142,9 @@ jobs:
             libssl-dev libpam0g-dev libsystemd-dev libei-dev libx264-dev libopenh264-7 \
             libxkbcommon0 python3 dpkg-dev binutils
 
+      - name: Install esbuild (required by build-deb.sh)
+        run: npm install -g --ignore-scripts "esbuild@$ESBUILD_VERSION" terser@5.44.1
+
       - name: Build and test Linux host
         run: |
           cmake -S linux -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
