@@ -9,7 +9,8 @@ namespace tv::enroll {
 
 // Name of the SYSTEM scheduled task that keeps the enrollment heartbeat running.
 inline constexpr wchar_t kHeartbeatTaskName[] = L"TechnicRemoteHeartbeat";
-inline constexpr const wchar_t* kTailscaleSetupUrl = L"https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe";
+inline constexpr const wchar_t* kTailscaleSetupUrl =
+    L"https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi";
 inline constexpr size_t kDeviceSecretHexLen = 64;
 inline constexpr int64_t kDefaultHeartbeatTtlSeconds = 86400;
 
@@ -87,7 +88,14 @@ bool Heartbeat(std::string& err);
 // the persisted enrollment settings. Always purges settings.
 bool Leave(std::string& err);
 
-// Downloads and silently installs Tailscale if it is missing, then re-checks.
+// Downloads and silently installs Tailscale (MSI, no UI, no login window)
+// if it is missing, then re-checks. Marks the install in the registry so the
+// uninstaller knows it may remove Tailscale again.
 bool ensureTailscaleInstalled(std::string& err);
+
+// Silently uninstalls Tailscale (msiexec /x /qn) but ONLY when TailRemote
+// installed it itself (registry marker). Never touches a pre-existing
+// Tailscale install the user set up before TailRemote.
+bool uninstallTailscaleIfNeeded(std::wstring& err);
 
 } // namespace tv::enroll

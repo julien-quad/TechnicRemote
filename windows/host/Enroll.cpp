@@ -8,6 +8,8 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <ctime>
+#include <string.h>
+#include <vector>
 
 namespace tv::enroll {
 namespace {
@@ -278,9 +280,142 @@ void clearEnrollmentSettings() {
     settings::update([&](MutJsonVal root) { root.erase("enrollment"); }, &err);
 }
 
+// Registry marker: TailRemote installed Tailscale itself. Only then may the
+// uninstaller remove Tailscale (never a Tailscale the user had before).
+inline constexpr wchar_t kMarkerKey[] = L"SOFTWARE\\TailRemote";
+inline constexpr wchar_t kMarkerValue[] = L"InstalledTailscale";
+
+void markTailscaleInstalledByUs() {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kMarkerKey, 0, nullptr, REG_OPTION_NON_VOLATILE,
+                        KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return;
+    DWORD one = 1;
+    RegSetValueExW(key, kMarkerValue, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&one), sizeof(one));
+    RegCloseKey(key);
+}
+
+bool tailscaleInstalledByUs() {
+    DWORD value = 0, size = sizeof(value), type = 0;
+    LONG rc = RegGetValueW(HKEY_LOCAL_MACHINE, kMarkerKey, kMarkerValue, RRF_RT_REG_DWORD,
+                           &type, &value, &size);
+    return rc == ERROR_SUCCESS && type == REG_DWORD && value == 1;
+}
+
+void clearTailscaleMarker() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kMarkerKey, 0, KEY_SET_VALUE | KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
+        return;
+    RegDeleteValueW(key, kMarkerValue);
+    RegCloseKey(key);
+}
+
+std::wstring systemDirectory() {
+    wchar_t sysDir[MAX_PATH]{};
+    UINT n = GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
+    if (n == 0 || n >= ARRAYSIZE(sysDir)) return L"";
+    return std::wstring(sysDir, n);
+}
+
+// Finds the MSI product code of the installed Tailscale package by scanning
+// the per-machine uninstall registry ("Tailscale" is an MSI product, so the
+// uninstall key is its ProductCode).
+std::wstring findTailscaleProductCode() {
+    HKEY uninstall = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+                      0, KEY_READ, &uninstall) != ERROR_SUCCESS)
+        return {};
+    std::wstring found;
+    DWORD index = 0;
+    wchar_t name[256]{};
+    DWORD nameLen = ARRAYSIZE(name);
+    while (RegEnumKeyExW(uninstall, index++, name, &nameLen, nullptr, nullptr, nullptr, nullptr) == ERROR_SUCCESS) {
+        nameLen = ARRAYSIZE(name);
+        HKEY sub = nullptr;
+        if (RegOpenKeyExW(uninstall, name, 0, KEY_READ, &sub) == ERROR_SUCCESS) {
+            wchar_t display[256]{};
+            DWORD displayLen = sizeof(display);
+            DWORD type = 0;
+            if (RegQueryValueExW(sub, L"DisplayName", nullptr, &type,
+                                 reinterpret_cast<BYTE*>(display), &displayLen) == ERROR_SUCCESS &&
+                type == REG_SZ && _wcsicmp(display, L"Tailscale") == 0) {
+                found.assign(name);
+            }
+            RegCloseKey(sub);
+        }
+        if (!found.empty()) break;
+    }
+    RegCloseKey(uninstall);
+    return found;
+}
+
+// Last path component, or the whole string when there is no separator.
+std::wstring exeDisplayName(const std::wstring& path) {
+    const size_t pos = path.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? path : path.substr(pos + 1);
+}
+
+// Runs an executable and waits for it to exit (hidden). Returns true when the
+// process was launched and finished with one of the accepted exit codes.
+bool runAndWait(const std::wstring& exe, const std::wstring& args,
+                const std::vector<DWORD>& okCodes, std::wstring& err, DWORD timeoutMs = 15 * 60 * 1000) {
+    std::wstring cmd = L"\"" + exe + L"\" " + args;
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+    buf.push_back(L'\0');
+    if (!CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &si, &pi)) {
+        err = L"Could not launch " + exeDisplayName(exe);
+        return false;
+    }
+    HANDLE proc = pi.hProcess;
+    CloseHandle(pi.hThread);
+    DWORD wait = WaitForSingleObject(proc, timeoutMs);
+    if (wait != WAIT_OBJECT_0) {
+        TerminateProcess(proc, 1);
+        CloseHandle(proc);
+        err = exeDisplayName(exe) + L" timed out";
+        return false;
+    }
+    DWORD code = 1;
+    GetExitCodeProcess(proc, &code);
+    CloseHandle(proc);
+    for (DWORD ok : okCodes) {
+        if (code == ok) return true;
+    }
+    err = exeDisplayName(exe) + L" exited with code " + std::to_wstring(code);
+    return false;
+}
+
+bool uninstallTailscaleIfNeeded(std::wstring& err) {
+    err.clear();
+    if (!tailscaleInstalledByUs()) return true; // never touch a user-installed Tailscale
+    // Make sure the machine left the tailnet before the client is removed.
+    std::string out, logoutErr;
+    tailscale(L"logout", out, logoutErr, nullptr);
+    const std::wstring product = findTailscaleProductCode();
+    if (product.empty()) {
+        // Not an MSI install (or already removed): wipe the marker and bail out.
+        clearTailscaleMarker();
+        return true;
+    }
+    std::wstring msiexec = systemDirectory();
+    if (msiexec.empty()) msiexec = L"msiexec";
+    else msiexec = fs::join(msiexec, L"msiexec.exe");
+    std::wstring args = L"/x " + product + L" /qn /norestart";
+    if (!runAndWait(msiexec, args, {0, 3010}, err, 15 * 60 * 1000)) return false;
+    clearTailscaleMarker();
+    return true;
+}
+
 bool ensureTailscaleInstalled(std::string& err) {
     if (isTailscaleInstalled()) return true;
-    auto dest = fs::join(fs::tempDirectory(), L"tailscale-setup-latest.exe");
+    // Use the MSI (msiexec /qn): fully headless, never launches the Tailscale
+    // GUI, so the machine never sees a Tailscale login window. The login
+    // happens non-interactively later via `tailscale up --authkey=<key>`.
+    auto dest = fs::join(fs::tempDirectory(), L"tailscale-setup-latest.msi");
     std::string dlErr;
     constexpr uint64_t kMaxInstallerBytes = 512ULL * 1024ULL * 1024ULL;
     if (!tv::http::downloadFile(kTailscaleSetupUrl, dest, dlErr, L"TailRemote-Enroll/1.0",
@@ -289,32 +424,24 @@ bool ensureTailscaleInstalled(std::string& err) {
         fs::removePath(dest);
         return false;
     }
-    std::wstring cmd = L"\"" + dest + L"\" /quiet /norestart";
-    STARTUPINFOW si{sizeof(si)};
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(dest.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
-                        nullptr, nullptr, &si, &pi)) {
-        err = "Could not start the Tailscale installer";
+    std::wstring msiexec = systemDirectory();
+    if (msiexec.empty()) msiexec = L"msiexec";
+    else msiexec = fs::join(msiexec, L"msiexec.exe");
+    std::wstring args = L"/i \"" + dest + L"\" /qn /norestart";
+    std::wstring runErr;
+    // 0 = installed, 3010 = installed (reboot required) - both fine.
+    if (!runAndWait(msiexec, args, {0, 3010}, runErr)) {
+        err = "Tailscale installation failed" + (runErr.empty() ? std::string() : (": " + i18n::toUtf8(runErr)));
         fs::removePath(dest);
         return false;
     }
-    HANDLE proc = pi.hProcess;
-    CloseHandle(pi.hThread);
-    const DWORD waitMs = 15 * 60 * 1000;
-    const DWORD wait = WaitForSingleObject(proc, waitMs);
-    if (wait != WAIT_OBJECT_0) {
-        TerminateProcess(proc, 1);
-        CloseHandle(proc);
-        fs::removePath(dest);
-        err = "Tailscale installation timed out";
-        return false;
-    }
-    CloseHandle(proc);
     fs::removePath(dest);
     if (!isTailscaleInstalled()) {
         err = "Tailscale installation did not complete";
         return false;
     }
+    // Remember that TailRemote installed Tailscale so the uninstaller removes it.
+    markTailscaleInstalledByUs();
     return true;
 }
 

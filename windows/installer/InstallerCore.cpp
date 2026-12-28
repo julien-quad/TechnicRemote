@@ -670,6 +670,18 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
     }
     removeHeartbeatScheduledTask();
 
+    // Leave removes the machine from the tailnet; now also uninstall Tailscale
+    // itself, but only when TailRemote installed it (registry marker). A
+    // Tailscale the user had before TailRemote is never touched.
+    {
+        std::wstring tsErr;
+        if (!tv::enroll::uninstallTailscaleIfNeeded(tsErr)) {
+            appendEnrollLogLine(L"Tailscale uninstall failed: " + tsErr);
+        } else {
+            appendEnrollLogLine(L"Tailscale uninstall handled");
+        }
+    }
+
     if (fs::exists(hostExe)) {
         runHidden(hostExe, L"\"" + hostExe + L"\" --uninstall-service", 15000);
     }
