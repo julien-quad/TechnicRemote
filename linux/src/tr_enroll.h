@@ -40,9 +40,12 @@ bool tr_enroll_build_heartbeat(const char *tailscale_device_id, const char *host
  * Full enrollment flow (must run as root):
  *   1. resolve the tailscale CLI, auto-installing Tailscale if missing
  *   2. POST /v1/enroll with the enrollment key
- *   3. `tailscale up --authkey=... --hostname=... --accept-dns=false`
- *   4. read `tailscale status --json` for the self device ID and IP
- *   5. POST /v1/heartbeat (initial) and persist credentials in settings
+ *   3. record the currently active Tailscale profile (if any), then
+ *      `tailscale login --authkey=...` to add a dedicated profile for OUR
+ *      tailnet (any pre-existing Tailscale configuration stays untouched)
+ *   4. `tailscale up --hostname=... --accept-dns=false` on our profile
+ *   5. read `tailscale status --json` for the self device ID and IP
+ *   6. POST /v1/heartbeat (initial) and persist credentials in settings
  * Returns 0 on success; err_out receives a human-readable message otherwise.
  */
 int tr_enroll_run(const char *server, const char *key, const char *hostname,

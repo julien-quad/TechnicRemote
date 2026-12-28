@@ -23,6 +23,10 @@ typedef struct {
     char device_secret[65];
     char tailscale_device_id[64];
     int64_t last_heartbeat;
+    /* Tailscale profile active before TailRemote enrolled this machine
+     * (empty = none). Restored on leave/uninstall so a pre-existing
+     * Tailscale configuration is left exactly as we found it. */
+    char prior_tailscale_profile[128];
 } tr_enroll_settings_t;
 
 typedef struct {

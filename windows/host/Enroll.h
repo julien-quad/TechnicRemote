@@ -33,6 +33,10 @@ struct EnrollmentSettings {
     std::string deviceSecret;
     std::string tailscaleDeviceId;
     int64_t lastHeartbeat = 0;
+    // Tailscale profile that was active on this machine BEFORE TailRemote
+    // enrolled it ("" = none). Restored on leave/uninstall so a pre-existing
+    // Tailscale configuration is left exactly as we found it.
+    std::string priorTailscaleProfile;
 };
 
 // Result of Enroll::Run.

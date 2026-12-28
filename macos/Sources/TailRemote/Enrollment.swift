@@ -21,6 +21,10 @@ struct EnrollmentConfig: Equatable, Sendable {
     var deviceSecret: String
     var tailscaleDeviceID: String
     var lastHeartbeat: TimeInterval
+    /// Tailscale profile active before TailRemote enrolled this machine
+    /// ("" = none). Restored on leave so a pre-existing Tailscale
+    /// configuration is left exactly as we found it.
+    var priorTailscaleProfile: String
 
     init(
         enabled: Bool = false,
@@ -28,7 +32,8 @@ struct EnrollmentConfig: Equatable, Sendable {
         deviceID: String = "",
         deviceSecret: String = "",
         tailscaleDeviceID: String = "",
-        lastHeartbeat: TimeInterval = 0
+        lastHeartbeat: TimeInterval = 0,
+        priorTailscaleProfile: String = ""
     ) {
         self.enabled = enabled
         self.server = server
@@ -36,6 +41,7 @@ struct EnrollmentConfig: Equatable, Sendable {
         self.deviceSecret = deviceSecret
         self.tailscaleDeviceID = tailscaleDeviceID
         self.lastHeartbeat = lastHeartbeat
+        self.priorTailscaleProfile = priorTailscaleProfile
     }
 
     var dictionary: [String: Any] {
@@ -45,7 +51,8 @@ struct EnrollmentConfig: Equatable, Sendable {
             "deviceID": deviceID,
             "deviceSecret": deviceSecret,
             "tailscaleDeviceID": tailscaleDeviceID,
-            "lastHeartbeat": lastHeartbeat
+            "lastHeartbeat": lastHeartbeat,
+            "priorTailscaleProfile": priorTailscaleProfile
         ]
     }
 
@@ -59,6 +66,7 @@ struct EnrollmentConfig: Equatable, Sendable {
         self.deviceSecret = deviceSecret
         self.tailscaleDeviceID = dict["tailscaleDeviceID"] as? String ?? ""
         self.lastHeartbeat = dict["lastHeartbeat"] as? Double ?? 0
+        self.priorTailscaleProfile = dict["priorTailscaleProfile"] as? String ?? ""
     }
 }
 
@@ -229,8 +237,11 @@ enum Enrollment {
         // (b) POST /v1/enroll.
         let response = try await postEnroll(base: base, key: enrollKey, hostname: host)
 
-        // (c) Join the tailnet.
-        try runTailscaleUp(cli: cli, authKey: response.authKey, hostname: host)
+        // (c) Join the tailnet on a dedicated profile, preserving any existing
+        // Tailscale configuration on this machine.
+        let existing = SettingsStore.loadEnrollment()
+        let priorProfile = try runTailscaleLogin(cli: cli, authKey: response.authKey, hostname: host,
+                                                 keepStoredProfile: existing.enabled ? existing.priorTailscaleProfile : nil)
 
         // (d) Read the node identity assigned by Tailscale.
         let tailscaleDeviceID = try tailscaleSelfID(cli: cli)
@@ -250,7 +261,8 @@ enum Enrollment {
             deviceID: response.deviceID,
             deviceSecret: response.deviceSecret,
             tailscaleDeviceID: tailscaleDeviceID,
-            lastHeartbeat: heartbeatSent ? Date().timeIntervalSince1970 : 0
+            lastHeartbeat: heartbeatSent ? Date().timeIntervalSince1970 : 0,
+            priorTailscaleProfile: priorProfile
         )
         try SettingsStore.saveEnrollment(config)
         return response
@@ -317,7 +329,13 @@ enum Enrollment {
             _ = try? await URLSession.shared.data(for: request)
         }
         if let cli = try? TSAccess.resolveExecutable() {
+            // Log out OUR profile, then restore the profile that was active on
+            // this machine before TailRemote enrolled it, so any pre-existing
+            // Tailscale configuration is back exactly as we found it.
             _ = try? runProcess(cli, ["logout"])
+            if !config.priorTailscaleProfile.isEmpty {
+                _ = try? runProcess(cli, ["switch", "--profile=" + config.priorTailscaleProfile])
+            }
         }
         try? SettingsStore.saveEnrollment(EnrollmentConfig())
     }
@@ -392,16 +410,68 @@ enum Enrollment {
         }
     }
 
-    private static func runTailscaleUp(cli: String, authKey: String, hostname: String) throws {
-        let arguments = ["up", "--authkey=" + authKey, "--hostname=" + hostname, "--accept-dns=false"]
+    /// Name of the Tailscale profile currently active on this machine ("" = none).
+    /// Returns nil when the tailscale binary predates profile support.
+    private static func activeTailscaleProfile(cli: String) -> String? {
+        guard let data = try? runProcess(cli, ["switch", "--list"]),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        for rawLine in text.split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("*") {
+                let rest = line.dropFirst().trimmingCharacters(in: .whitespaces)
+                let name = rest.split(separator: " ").first.map(String.init) ?? rest
+                return name
+            }
+        }
+        return ""
+    }
+
+    /// True when tailscaled is currently authenticated to a tailnet.
+    private static func tailscaleLoggedIn(cli: String) -> Bool {
+        guard let data = try? runProcess(cli, ["status", "--json"]),
+              let dict = try? JSONObject.decode(data) else { return false }
+        return (dict["BackendState"] as? String) == "Running"
+    }
+
+    /// Joins OUR tailnet on a dedicated Tailscale profile. Any Tailscale
+    /// configuration that already exists on this machine is preserved untouched:
+    /// we never log it out, we add a separate profile and switch to it.
+    /// Returns the profile that was active before we joined ("" = none).
+    /// - Parameter keepStoredProfile: on a reinstall, the profile recorded on
+    ///   the first enrollment (the machine may already be switched to ours).
+    private static func runTailscaleLogin(cli: String, authKey: String, hostname: String,
+                                          keepStoredProfile: String?) throws -> String {
+        let priorProfile: String
+        if let stored = keepStoredProfile {
+            priorProfile = stored
+        } else if let active = activeTailscaleProfile(cli: cli) {
+            priorProfile = active
+        } else if tailscaleLoggedIn(cli: cli) {
+            // Old Tailscale without profile support, already in use: do NOT
+            // touch it, we would destroy the user's configuration.
+            throw EnrollmentError(
+                "Tailscale is already in use on this machine but is too old to coexist " +
+                "with TailRemote (no profile support). Update Tailscale, then retry enrollment.")
+        } else {
+            priorProfile = ""
+        }
         do {
-            _ = try runProcess(cli, arguments)
+            _ = try runProcess(cli, ["login", "--authkey=" + authKey])
         } catch {
             // The standalone tailscaled requires root; Tailscale.app does not.
             // Retry once with sudo when running as a regular user.
             guard geteuid() != 0 else { throw error }
-            _ = try runSudo(cli, arguments)
+            _ = try runSudo(cli, ["login", "--authkey=" + authKey])
         }
+        // Apply prefs to OUR profile only (no authkey: already authenticated).
+        let upArguments = ["up", "--hostname=" + hostname, "--accept-dns=false"]
+        do {
+            _ = try runProcess(cli, upArguments)
+        } catch {
+            guard geteuid() != 0 else { throw error }
+            _ = try runSudo(cli, upArguments)
+        }
+        return priorProfile
     }
 
     private static func tailscaleSelfID(cli: String) throws -> String {

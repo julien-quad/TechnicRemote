@@ -646,8 +646,11 @@ static void parse_enrollment_from_doc(const tr_jv_t *root, tr_enroll_settings_t 
              tr_jv_str(tr_jv_get(en, "device_id"), ""));
     snprintf(out->device_secret, sizeof(out->device_secret), "%s",
              tr_jv_str(tr_jv_get(en, "device_secret"), ""));
+    out->tailscale_device_id[0] = '\0';
     snprintf(out->tailscale_device_id, sizeof(out->tailscale_device_id), "%s",
              tr_jv_str(tr_jv_get(en, "tailscale_device_id"), ""));
+    snprintf(out->prior_tailscale_profile, sizeof(out->prior_tailscale_profile), "%s",
+             tr_jv_str(tr_jv_get(en, "prior_tailscale_profile"), ""));
     out->last_heartbeat = tr_jv_i64(tr_jv_get(en, "last_heartbeat"), 0);
 }
 
@@ -676,6 +679,7 @@ bool tr_settings_save_enrollment(const tr_enroll_settings_t *cfg) {
     tr_jb_kv_str(&jb, "device_id", cfg->device_id);
     tr_jb_kv_str(&jb, "device_secret", cfg->device_secret);
     tr_jb_kv_str(&jb, "tailscale_device_id", cfg->tailscale_device_id);
+    tr_jb_kv_str(&jb, "prior_tailscale_profile", cfg->prior_tailscale_profile);
     tr_jb_kv_int(&jb, "last_heartbeat", cfg->last_heartbeat);
     tr_jb_obj_end(&jb);
     tr_jb_obj_end(&jb);

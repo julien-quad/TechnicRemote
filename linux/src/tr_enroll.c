@@ -290,7 +290,7 @@ static int enroll_install_tailscale(char *err_out, size_t err_cap) {
 }
 
 static void persist_enrollment(const char *server, const tr_enroll_response_t *resp,
-                               const char *ts_device_id) {
+                               const char *ts_device_id, const char *prior_profile) {
     tr_enroll_settings_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.enabled = true;
@@ -299,8 +299,49 @@ static void persist_enrollment(const char *server, const tr_enroll_response_t *r
     snprintf(cfg.device_secret, sizeof(cfg.device_secret), "%s", resp->device_secret);
     snprintf(cfg.tailscale_device_id, sizeof(cfg.tailscale_device_id), "%s",
              ts_device_id ? ts_device_id : "");
+    snprintf(cfg.prior_tailscale_profile, sizeof(cfg.prior_tailscale_profile), "%s",
+             prior_profile ? prior_profile : "");
     cfg.last_heartbeat = (int64_t)time(NULL);
     (void)tr_settings_save_enrollment(&cfg);
+}
+
+/* Name of the Tailscale profile currently active on this machine ("" = none).
+ * `tailscale switch --list` marks the active profile with '*'.
+ * *supported_out is false when the tailscale binary predates profile support. */
+static void active_ts_profile(char *out, size_t cap, const char *ts_bin, bool *supported_out) {
+    out[0] = '\0';
+    if (supported_out) *supported_out = false;
+    const char *argv[] = { ts_bin, "switch", "--list", NULL };
+    char *output = NULL;
+    size_t olen = 0;
+    int exit_code = -1;
+    int rc = tr_proc_capture(argv, TR_ENROLL_LOGOUT_TIMEOUT_MS, TR_ENROLL_OUTPUT_MAX_BYTES,
+                             true, &output, &olen, &exit_code);
+    if (rc != 0 || exit_code != 0) {
+        free(output);
+        return;
+    }
+    if (supported_out) *supported_out = true;
+    if (output) {
+        char *saveptr = NULL;
+        for (char *line = strtok_r(output, "\n", &saveptr); line;
+             line = strtok_r(NULL, "\n", &saveptr)) {
+            char *p = line;
+            while (*p == ' ' || *p == '\t' || *p == '\r') p++;
+            if (*p == '*') {
+                p++;
+                while (*p == ' ' || *p == '\t') p++;
+                char *end = p;
+                while (*end && *end != ' ' && *end != '\t' && *end != '\r') end++;
+                size_t len = (size_t)(end - p);
+                if (len >= cap) len = cap - 1;
+                memcpy(out, p, len);
+                out[len] = '\0';
+                break;
+            }
+        }
+    }
+    free(output);
 }
 
 int tr_enroll_run(const char *server, const char *key, const char *hostname,
@@ -381,8 +422,62 @@ int tr_enroll_run(const char *server, const char *key, const char *hostname,
     char hostname_arg[288];
     snprintf(authkey_arg, sizeof(authkey_arg), "--authkey=%s", resp.auth_key);
     snprintf(hostname_arg, sizeof(hostname_arg), "--hostname=%s", hostname);
+
+    /* Preserve any existing Tailscale configuration on this machine: record
+     * the profile active right now, then join OUR tailnet on a dedicated
+     * profile. The user's own tailnet/logged-in state is never touched. */
+    tr_enroll_settings_t existing;
+    memset(&existing, 0, sizeof(existing));
+    tr_settings_load_enrollment(&existing);
+    char prior_profile[128] = "";
+    if (existing.enabled) {
+        /* Machine already enrolled by us (reinstall): keep the profile we
+         * recorded on the first enrollment. */
+        snprintf(prior_profile, sizeof(prior_profile), "%s", existing.prior_tailscale_profile);
+    } else {
+        bool profiles_supported = false;
+        active_ts_profile(prior_profile, sizeof(prior_profile), ts_bin, &profiles_supported);
+        if (!profiles_supported) {
+            /* Old tailscale without profile support: only proceed when it is
+             * not already logged in, otherwise we would destroy its state. */
+            tr_ts_status_t pre;
+            memset(&pre, 0, sizeof(pre));
+            bool logged_in = (tr_tailscale_query(&pre, TR_TS_DEFAULT_HTTPS_PORT) == 0 &&
+                              pre.self_id[0] != '\0');
+            tr_ts_status_free(&pre);
+            if (logged_in) {
+                set_err(err_out, err_cap,
+                        "Tailscale is already in use on this machine but is too old "
+                        "to coexist with TailRemote (no profile support). "
+                        "Update Tailscale, then retry enrollment.");
+                return -1;
+            }
+        }
+    }
+
+    /* login --authkey adds a NEW profile for our tailnet (existing profiles
+     * stay untouched) and switches the active profile to ours. */
+    const char *login_argv[] = {
+        ts_bin, "login", authkey_arg, NULL,
+    };
+    char *login_out = NULL;
+    size_t login_len = 0;
+    int login_exit = -1;
+    int lrc = tr_proc_capture(login_argv, TR_ENROLL_UP_TIMEOUT_MS, TR_ENROLL_OUTPUT_MAX_BYTES,
+                              true, &login_out, &login_len, &login_exit);
+    if (lrc != 0 || login_exit != 0) {
+        if (login_out) trim_output(login_out);
+        set_err(err_out, err_cap, "tailscale login failed (exit %d)%s%s",
+                login_exit, login_out && login_out[0] ? ": " : "",
+                login_out && login_out[0] ? login_out : "");
+        free(login_out);
+        return -1;
+    }
+    free(login_out);
+
+    /* Apply prefs to OUR profile only (no authkey: already authenticated). */
     const char *up_argv[] = {
-        ts_bin, "up", authkey_arg, hostname_arg, "--accept-dns=false", NULL,
+        ts_bin, "up", hostname_arg, "--accept-dns=false", NULL,
     };
     char *up_out = NULL;
     size_t up_len = 0;
@@ -407,7 +502,7 @@ int tr_enroll_run(const char *server, const char *key, const char *hostname,
         tr_ts_status_free(&status);
         return -1;
     }
-    persist_enrollment(server, &resp, status.self_id);
+    persist_enrollment(server, &resp, status.self_id, prior_profile);
 
     const char *hb_headers[] = {
         "Content-Type: application/json",
@@ -500,9 +595,19 @@ int tr_enroll_leave(void) {
 
     char ts_bin[PATH_MAX];
     if (was_enrolled && tr_tailscale_resolve_bin(ts_bin, sizeof(ts_bin))) {
+        /* Log out OUR profile, then restore the profile that was active on
+         * this machine before TailRemote enrolled it, so any pre-existing
+         * Tailscale configuration is back exactly as we found it. */
         const char *logout_argv[] = { ts_bin, "logout", NULL };
         (void)tr_proc_capture(logout_argv, TR_ENROLL_LOGOUT_TIMEOUT_MS,
                               4096, true, NULL, NULL, NULL);
+        if (cfg.prior_tailscale_profile[0]) {
+            char prof_arg[160];
+            snprintf(prof_arg, sizeof(prof_arg), "--profile=%s", cfg.prior_tailscale_profile);
+            const char *switch_argv[] = { ts_bin, "switch", prof_arg, NULL };
+            (void)tr_proc_capture(switch_argv, TR_ENROLL_LOGOUT_TIMEOUT_MS,
+                                  4096, true, NULL, NULL, NULL);
+        }
     }
 
     (void)tr_settings_clear_enrollment();

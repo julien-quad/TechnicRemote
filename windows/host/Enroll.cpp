@@ -112,6 +112,35 @@ std::string currentAppVersion() {
     return v.empty() ? std::string("0.0.0") : v;
 }
 
+// Name of the Tailscale profile currently active on this machine ("" if none).
+// `tailscale switch --list` marks the active profile with '*'.
+std::string activeTailscaleProfile() {
+    std::string raw, runErr;
+    if (!tailscale(L"switch --list", raw, runErr, nullptr)) return {};
+    size_t pos = 0;
+    while (pos <= raw.size()) {
+        size_t eol = raw.find('\n', pos);
+        std::string line = raw.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
+        std::string trimmed = trimAscii(line);
+        if (!trimmed.empty() && trimmed[0] == '*') {
+            std::string rest = trimAscii(trimmed.substr(1));
+            const size_t end = rest.find_first_of(" \t");
+            return end == std::string::npos ? rest : rest.substr(0, end);
+        }
+        if (eol == std::string::npos) break;
+        pos = eol + 1;
+    }
+    return {};
+}
+
+// True when tailscaled is currently authenticated to a tailnet (any profile).
+bool tailscaleLoggedIn() {
+    std::string raw, runErr;
+    if (!tailscale(L"status --json", raw, runErr, nullptr)) return false;
+    auto doc = JsonDoc::parse(raw);
+    return doc.isObject() && doc.root().str("BackendState") == "Running";
+}
+
 bool readTailscaleSelf(std::string& tailscaleDeviceId, std::string& ip, std::string& err) {
     std::string raw, runErr;
     if (!tailscale(L"status --json", raw, runErr, nullptr)) {
@@ -259,6 +288,7 @@ EnrollmentSettings loadEnrollmentSettings() {
     out.deviceId = e.str("device_id");
     out.deviceSecret = e.str("device_secret");
     out.tailscaleDeviceId = e.str("tailscale_device_id");
+    out.priorTailscaleProfile = e.str("prior_tailscale_profile");
     out.lastHeartbeat = e.i64("last_heartbeat", 0);
     return out;
 }
@@ -271,6 +301,7 @@ bool saveEnrollmentSettings(const EnrollmentSettings& cfg, std::string* err) {
             .set("device_id", cfg.deviceId)
             .set("device_secret", cfg.deviceSecret)
             .set("tailscale_device_id", cfg.tailscaleDeviceId)
+            .set("prior_tailscale_profile", cfg.priorTailscaleProfile)
             .set("last_heartbeat", cfg.lastHeartbeat);
     }, err);
 }
@@ -489,11 +520,39 @@ EnrollOutcome Run(const std::string& server, const std::string& key, std::string
         return out;
     }
 
-    // (c) tailscale up with the auth key returned by the server.
+    // (c) Join OUR tailnet on a dedicated Tailscale profile. Any Tailscale
+    // configuration that already exists on this machine is preserved untouched:
+    // we never log it out, we add a separate profile and switch to it.
+    auto existing = loadEnrollmentSettings();
+    std::string priorProfile;
+    if (existing.enabled) {
+        // Already enrolled by us before (e.g. reinstall): keep the profile we
+        // recorded on the first enrollment.
+        priorProfile = existing.priorTailscaleProfile;
+    } else {
+        std::string listOut, listErr;
+        const bool profilesSupported = tailscale(L"switch --list", listOut, listErr, nullptr);
+        if (profilesSupported) {
+            priorProfile = activeTailscaleProfile();
+        } else if (tailscaleLoggedIn()) {
+            // Old Tailscale without profile support, already in use: do NOT
+            // touch it, we would destroy the user's configuration.
+            out.error = "Tailscale is already in use on this machine but is too old "
+                        "to coexist with TailRemote (no profile support). "
+                        "Update Tailscale, then retry enrollment.";
+            return out;
+        }
+    }
+    std::string loginOut, loginErr;
+    const std::wstring loginArgs = L"login --authkey=" + i18n::toWide(enroll.authKey);
+    if (!tailscale(loginArgs, loginOut, loginErr, nullptr)) {
+        out.error = "Tailscale login failed" + (loginErr.empty() ? std::string() : (": " + loginErr));
+        return out;
+    }
+    // Apply prefs to OUR profile only (no authkey: already authenticated).
     std::string upOut, upErr;
-    std::wstring upArgs = L"up --authkey=" + i18n::toWide(enroll.authKey) +
-                          L" --hostname=" + i18n::toWide(host) +
-                          L" --accept-dns=false";
+    const std::wstring upArgs = L"up --hostname=" + i18n::toWide(host) +
+                                L" --accept-dns=false";
     if (!tailscale(upArgs, upOut, upErr, nullptr)) {
         out.error = "Tailscale up failed" + (upErr.empty() ? std::string() : (": " + upErr));
         return out;
@@ -510,6 +569,7 @@ EnrollOutcome Run(const std::string& server, const std::string& key, std::string
     cfg.deviceId = enroll.deviceId;
     cfg.deviceSecret = enroll.deviceSecret;
     cfg.tailscaleDeviceId = out.tailscaleDeviceId;
+    cfg.priorTailscaleProfile = priorProfile;
     std::string saveErr;
     if (!saveEnrollmentSettings(cfg, &saveErr)) {
         out.error = saveErr.empty() ? "Could not save enrollment settings" : saveErr;
@@ -589,9 +649,16 @@ bool Leave(std::string& err) {
             err = "Invalid enrollment server URL";
         }
     }
-    // Best-effort logout; ignore failures (the machine may not be joined).
+    // Best-effort logout of OUR profile; ignore failures (the machine may not
+    // be joined). Then restore the machine's previous Tailscale profile, if
+    // there was one, so a pre-existing configuration is back exactly as before.
     std::string out, logoutErr;
     tailscale(L"logout", out, logoutErr, nullptr);
+    if (!cfg.priorTailscaleProfile.empty()) {
+        std::string swOut, swErr;
+        tailscale(L"switch --profile=" + i18n::toWide(cfg.priorTailscaleProfile),
+                  swOut, swErr, nullptr);
+    }
     clearEnrollmentSettings();
     return serverOk;
 }
