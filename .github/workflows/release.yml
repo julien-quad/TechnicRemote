@@ -104,7 +104,9 @@ jobs:
 
   build-macos:
     if: needs.meta.outputs.signing_policy == 'release-signing'
-    needs: meta
+    # SEQUENTIAL PIPELINE: one platform at a time so we never hold several
+    # scarce runners at once (free macOS runners queue forever).
+    needs: [meta, build-windows]
     runs-on: macos-15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -260,7 +262,8 @@ jobs:
             macos/dist/TailRemote-${{ needs.meta.outputs.version }}-arm64.dmg
 
   build-windows:
-    needs: meta
+    # Runs after the Linux builds complete (sequential pipeline).
+    needs: [meta, build-linux-arch]
     runs-on: windows-latest
     permissions:
       contents: read
@@ -374,7 +377,8 @@ jobs:
 
   build-linux-arch:
     if: needs.meta.outputs.signing_policy == 'release-signing'
-    needs: meta
+    # Runs after the deb builds complete (sequential pipeline).
+    needs: [meta, build-linux-deb]
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
