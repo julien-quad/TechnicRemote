@@ -15,6 +15,10 @@ on:
       - '.github/workflows/server.yml'
   workflow_dispatch:
 
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest

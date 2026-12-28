@@ -44,6 +44,12 @@ env:
   TECHNICREMOTE_ENROLL_SERVER: ${{ vars.TECHNICREMOTE_ENROLL_SERVER }}
   TECHNICREMOTE_ENROLL_KEY: ${{ vars.TECHNICREMOTE_ENROLL_KEY }}
 
+# Free macOS runners are scarce: never let several Release runs compete
+# for them. A newer dispatch cancels the older one.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   meta:
     runs-on: ubuntu-latest
