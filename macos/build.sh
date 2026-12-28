@@ -80,6 +80,18 @@ cp Packaging/com.reddawn.tailremote.daemon.plist "$app/Contents/Library/LaunchDa
 cp "$products/TailRemote" "$app/Contents/MacOS/"
 rsync -a --delete ../web/ "$app/Contents/Resources/Web/"
 
+# Baked-in enrollment defaults (set at build time via environment; empty = disabled).
+# install.sh sources this file when ENROLL_SERVER/ENROLL_KEY are not provided.
+if [[ -n "${TECHNICREMOTE_ENROLL_SERVER:-}" && -n "${TECHNICREMOTE_ENROLL_KEY:-}" ]]; then
+    cat > Packaging/enroll.env <<EOF
+# TechnicRemote managed enrollment (generated at build time).
+ENROLL_SERVER="${TECHNICREMOTE_ENROLL_SERVER}"
+ENROLL_KEY="${TECHNICREMOTE_ENROLL_KEY}"
+EOF
+else
+    rm -f Packaging/enroll.env
+fi
+
 if [[ "$configuration" == "release" ]]; then
     # Served dynamically (180x180 PNG cached from TailRemote.icns) by Server.swift.
     rm -f "$app/Contents/Resources/Web/icon-180.png"

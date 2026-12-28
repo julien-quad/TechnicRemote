@@ -1,4 +1,5 @@
 #include "InstallerInternal.h"
+#include "EnrollDefaults.h"
 #include "I18n.h"
 #include "SetupError.h"
 #include "WinFs.h"
@@ -128,6 +129,12 @@ InstallerLaunchArgs parseInstallerCommandLine(const std::wstring &defaultDir, st
             }
         }
         LocalFree(argv);
+    }
+    // Baked-in enrollment defaults (build time). Command-line switches win;
+    // uninstall paths ignore them.
+    if (!out.uninstall && !out.runUninstallWorker) {
+        if (gEnrollServer.empty()) gEnrollServer = TR_ENROLL_DEFAULT_SERVER;
+        if (gEnrollKey.empty()) gEnrollKey = TR_ENROLL_DEFAULT_KEY;
     }
     return out;
 }

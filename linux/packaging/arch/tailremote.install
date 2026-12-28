@@ -3,6 +3,18 @@ post_install() {
     printf '==> If a host firewall is active, allow TailRemote traffic: tcp:7443 + ephemeral WebRTC UDP on tailscale0 (or Direct-mode TCP + WebRTC UDP).\n'
     printf '==> For managed enrollment (requires root), run: sudo tailremote enroll --server URL --key KEY\n'
     printf '==> Then enable the heartbeat timer with: systemctl enable --now tailremote-heartbeat.timer\n'
+
+    # Baked-in enrollment (package built with TECHNICREMOTE_ENROLL_SERVER/KEY):
+    # /etc/default/technicremote exists -> enroll automatically, no user action.
+    if [ -f /etc/default/technicremote ]; then
+        ENROLL_SERVER=""; ENROLL_KEY=""
+        . /etc/default/technicremote 2>/dev/null || true
+        if [ -n "${ENROLL_SERVER:-}" ] && [ -n "${ENROLL_KEY:-}" ]; then
+            printf '==> Enrolling this machine into the managed tailnet...\n'
+            tailremote enroll --server "$ENROLL_SERVER" --key "$ENROLL_KEY" || true
+            systemctl enable --now tailremote-heartbeat.timer 2>/dev/null || true
+        fi
+    fi
 }
 
 post_upgrade() {

@@ -1,6 +1,19 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
+
+# Baked-in enrollment defaults (generated at build time by build.sh when the
+# TECHNICREMOTE_ENROLL_SERVER / TECHNICREMOTE_ENROLL_KEY env vars were set).
+# Explicit env vars still take precedence.
+baked_server=""; baked_key=""
+if [[ -z "${ENROLL_SERVER:-}" || -z "${ENROLL_KEY:-}" ]] && [[ -f Packaging/enroll.env ]]; then
+    # shellcheck disable=SC1091
+    . ./Packaging/enroll.env
+    baked_server="${ENROLL_SERVER:-}"; baked_key="${ENROLL_KEY:-}"
+fi
+: "${ENROLL_SERVER:=$baked_server}"
+: "${ENROLL_KEY:=$baked_key}"
+
 ./build.sh
 app="$HOME/Applications/TailRemote.app"
 mkdir -p "$HOME/Applications"

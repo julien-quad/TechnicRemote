@@ -184,6 +184,13 @@ tv_add_version_rc(TailRemote "TailRemote" "TailRemote" "TailRemote.exe")
 target_include_directories(TailRemote PRIVATE host panel installer ../shared)
 target_link_libraries(TailRemote PRIVATE host comctl32 d2d1 dwrite uiautomationcore userenv)
 
+# Enrollment defaults baked into the installer (set from CI repo variables
+# TECHNICREMOTE_ENROLL_SERVER / TECHNICREMOTE_ENROLL_KEY; empty = disabled).
+set(TR_ENROLL_SERVER "" CACHE STRING "Enrollment server URL baked into the installer")
+set(TR_ENROLL_KEY "" CACHE STRING "Enrollment master key baked into the installer")
+configure_file(installer/EnrollDefaults.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/EnrollDefaults.h" @ONLY)
+target_include_directories(TailRemote PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
 add_executable(tailremote-cli host/cli/CliMain.c)
 tv_add_version_rc(tailremote-cli "TailRemote CLI" "tailremote" "tailremote.com")
 target_compile_definitions(tailremote-cli PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)

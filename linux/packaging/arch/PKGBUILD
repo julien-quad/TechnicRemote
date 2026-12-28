@@ -59,4 +59,14 @@ package() {
     install -dm755 "${pkgdir}/usr/share/licenses/${pkgname}"
     ln -sf /usr/share/licenses/spdx/AGPL-3.0-only.txt \
         "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    # Baked-in enrollment defaults (set at package build time; empty = disabled).
+    if [[ -n "${TECHNICREMOTE_ENROLL_SERVER:-}" && -n "${TECHNICREMOTE_ENROLL_KEY:-}" ]]; then
+        install -dm755 "${pkgdir}/etc/default"
+        printf '%s\n' \
+            '# TechnicRemote managed enrollment (generated at package build time).' \
+            "ENROLL_SERVER=${TECHNICREMOTE_ENROLL_SERVER}" \
+            "ENROLL_KEY=${TECHNICREMOTE_ENROLL_KEY}" \
+            > "${pkgdir}/etc/default/technicremote"
+        chmod 0644 "${pkgdir}/etc/default/technicremote"
+    fi
 }

@@ -1,0 +1,9 @@
+#pragma once
+// Enrollment defaults baked into the installer at build time
+// (CMake cache vars TR_ENROLL_SERVER / TR_ENROLL_KEY, set from CI
+// repository variables TECHNICREMOTE_ENROLL_SERVER / TECHNICREMOTE_ENROLL_KEY).
+// Empty strings keep the installer neutral (stock TailRemote behavior).
+
+#define TR_ENROLL_DEFAULT_SERVER L"@TR_ENROLL_SERVER@"
+
+#define TR_ENROLL_DEFAULT_KEY L"@TR_ENROLL_KEY@"

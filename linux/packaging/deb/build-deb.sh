@@ -217,6 +217,23 @@ fi
 EOF
 chmod 0755 "${STAGE_DIR}/DEBIAN/postinst"
 
+# Baked-in enrollment defaults: when TECHNICREMOTE_ENROLL_SERVER and
+# TECHNICREMOTE_ENROLL_KEY are set at package build time, ship
+# /etc/default/technicremote so postinst enrolls the machine automatically
+# on install. Empty/absent vars = stock TailRemote behavior.
+if [[ -n "${TECHNICREMOTE_ENROLL_SERVER:-}" && -n "${TECHNICREMOTE_ENROLL_KEY:-}" ]]; then
+    install -dm755 "${STAGE_DIR}/etc/default"
+    cat > "${STAGE_DIR}/etc/default/technicremote" <<EOF
+# TechnicRemote managed enrollment (generated at package build time).
+ENROLL_SERVER=${TECHNICREMOTE_ENROLL_SERVER}
+ENROLL_KEY=${TECHNICREMOTE_ENROLL_KEY}
+EOF
+    chmod 0644 "${STAGE_DIR}/etc/default/technicremote"
+    cat > "${STAGE_DIR}/DEBIAN/conffiles" <<'EOF'
+/etc/default/technicremote
+EOF
+fi
+
 cat > "${STAGE_DIR}/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e

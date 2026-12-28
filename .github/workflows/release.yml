@@ -38,6 +38,11 @@ permissions:
 
 env:
   ESBUILD_VERSION: '0.28.2'
+  # Baked-in enrollment defaults for all installers (repo variables,
+  # plaintext by design: the enroll key ships inside the installers).
+  # The Tailscale API/OAuth credentials never go into installers.
+  TECHNICREMOTE_ENROLL_SERVER: ${{ vars.TECHNICREMOTE_ENROLL_SERVER }}
+  TECHNICREMOTE_ENROLL_KEY: ${{ vars.TECHNICREMOTE_ENROLL_KEY }}
 
 jobs:
   meta:
@@ -77,16 +82,11 @@ jobs:
             echo "::error::Invalid windows_signing mode: ${WIN_SIGNING}"
             exit 1
           fi
-          if [[ "$WIN_SIGNING" == "external" ]]; then
-            if [[ "$POLICY" == "release-signing" && "$DRAFT" != "true" ]]; then
-              echo "::error::Refusing non-draft release when windows_signing is 'external'. Keep draft=true until signed Windows binaries are uploaded."
-              exit 1
-            fi
-            DRAFT="true"
-            if [[ "$PUBLISH_CF" == "true" ]]; then
-              echo "::notice::Disabling Cloudflare publish while windows_signing is 'external'."
-              PUBLISH_CF="false"
-            fi
+          # Fork (TechnicRemote): unsigned Windows binaries are the norm
+          # (no SignPath), so allow non-draft releases without them.
+          if [[ "$PUBLISH_CF" == "true" && "$WIN_SIGNING" != "signpath" ]]; then
+            echo "::notice::Disabling Cloudflare publish while windows_signing is 'external'."
+            PUBLISH_CF="false"
           fi
           VERSION="${RAW#v}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -402,7 +402,7 @@ jobs:
           chown -R builder:builder "$WORK_DIR"
           chmod -R a+rX "$PWD"
           echo 'COMPRESSZST=(zstd -c -T0 -19 -)' >> /etc/makepkg.conf
-          su - builder -c "cd '$WORK_DIR' && TAILREMOTE_SRC_DIR='$PWD' ESBUILD_PATH='$ESBUILD_PATH' ESBUILD_VERSION='$ESBUILD_VERSION' makepkg -f --noconfirm"
+          su - builder -c "cd '$WORK_DIR' && TAILREMOTE_SRC_DIR='$PWD' ESBUILD_PATH='$ESBUILD_PATH' ESBUILD_VERSION='$ESBUILD_VERSION' TECHNICREMOTE_ENROLL_SERVER='${TECHNICREMOTE_ENROLL_SERVER:-}' TECHNICREMOTE_ENROLL_KEY='${TECHNICREMOTE_ENROLL_KEY:-}' makepkg -f --noconfirm"
           cp "$WORK_DIR"/tailremote-*.pkg.tar.zst dist/
           ls -lh dist/
 
@@ -553,10 +553,10 @@ jobs:
           printf '%s' "$RELEASE_NOTES" > release-notes.txt
           V="${{ needs.meta.outputs.version }}"
           TAG="${{ needs.meta.outputs.tag }}"
-          WIN_SIGNING="${{ needs.meta.outputs.windows_signing }}"
           DRAFT="${{ needs.meta.outputs.draft }}"
+          WIN_SIGNING="${{ needs.meta.outputs.windows_signing }}"
           if [[ "$WIN_SIGNING" != "signpath" ]]; then
-            DRAFT="true"
+            echo "Fork mode: publishing with unsigned Windows binaries."
           fi
           if [[ "$DRAFT" != "true" ]]; then
             if [[ ! -f "release-artifacts/TailRemote-${V}-windows-x64.zip" || ! -f "release-artifacts/TailRemote-${V}-windows-x64-setup.exe" ]]; then
