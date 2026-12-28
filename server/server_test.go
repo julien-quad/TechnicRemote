@@ -4,8 +4,10 @@ import (
         "bytes"
         "context"
         "encoding/json"
+        "fmt"
         "net/http"
         "net/http/httptest"
+        "os"
         "path/filepath"
         "strings"
         "testing"
@@ -26,7 +28,7 @@ func testAPI(t *testing.T) (*API, *http.ServeMux) {
                 AuthKeyTTL: time.Hour,
                 DryRun:     true,
         }
-        ts := NewTSClient("", cfg.Tailnet, cfg.AuthKeyTTL, true)
+        ts := NewTSClient("", "", "", cfg.Tailnet, cfg.AuthKeyTTL, true)
         api := &API{cfg: cfg, store: store, ts: ts}
         return api, NewRouter(api)
 }
@@ -260,10 +262,10 @@ func TestEnrollRateLimit(t *testing.T) {
 
 func TestSanitizeHostname(t *testing.T) {
         cases := map[string]string{
-                "office-pc":   "office-pc",
-                "DESKTOP 01":  "DESKTOP-01",
-                "caf\u00e9":   "caf",
-                "":            "",
+                "office-pc":  "office-pc",
+                "DESKTOP 01": "DESKTOP-01",
+                "caf\u00e9":  "caf",
+                "":           "",
         }
         for in, want := range cases {
                 if got := sanitizeHostname(in); got != want {
@@ -288,5 +290,82 @@ func TestStorePersistence(t *testing.T) {
         d, ok := s2.Get("d1")
         if !ok || d.Hostname != "h" {
                 t.Fatalf("persistence failed: %+v ok=%v", d, ok)
+        }
+}
+
+func TestOAuthClientCredentials(t *testing.T) {
+        // Fake Tailscale API: /oauth/token issues bearer tokens, /keys and
+        // /devices verify the Authorization header is a Bearer token.
+        var tokenCalls int
+        var gotAuth []string
+        mux := http.NewServeMux()
+        mux.HandleFunc("POST /api/v2/oauth/token", func(w http.ResponseWriter, r *http.Request) {
+                tokenCalls++
+                user, pass, ok := r.BasicAuth()
+                if !ok || user != "k1234567890abcdef" || pass != "supersecret" {
+                        w.WriteHeader(http.StatusUnauthorized)
+                        return
+                }
+                if err := r.ParseForm(); err != nil || r.Form.Get("grant_type") != "client_credentials" {
+                        w.WriteHeader(http.StatusBadRequest)
+                        return
+                }
+                w.Header().Set("Content-Type", "application/json")
+                fmt.Fprintf(w, `{"access_token":"bearer-token-%d","token_type":"Bearer","expires_in":3600}`, tokenCalls)
+        })
+        mux.HandleFunc("POST /api/v2/tailnet/example.ts.net/keys", func(w http.ResponseWriter, r *http.Request) {
+                gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+                w.Header().Set("Content-Type", "application/json")
+                fmt.Fprint(w, `{"key":"tskey-auth-real-ABC"}`)
+        })
+
+        srv := httptest.NewServer(mux)
+        defer srv.Close()
+
+        ts := NewTSClient("", "k1234567890abcdef", "supersecret", "example.ts.net", time.Hour, false)
+        ts.baseURL = srv.URL
+
+        key1, err := ts.CreateAuthKey(context.Background())
+        if err != nil {
+                t.Fatalf("create key: %v", err)
+        }
+        if key1 != "tskey-auth-real-ABC" {
+                t.Fatalf("unexpected key %q", key1)
+        }
+        // Second call must reuse the cached bearer token (no new token request).
+        if _, err := ts.CreateAuthKey(context.Background()); err != nil {
+                t.Fatalf("create key 2: %v", err)
+        }
+        if tokenCalls != 1 {
+                t.Fatalf("token endpoint called %d times, want 1 (cache miss)", tokenCalls)
+        }
+        for _, a := range gotAuth {
+                if a != "Bearer bearer-token-1" {
+                        t.Fatalf("unexpected Authorization header: %q", a)
+                }
+        }
+
+        // Wrong client secret is rejected.
+        bad := NewTSClient("", "k1234567890abcdef", "wrong", "example.ts.net", time.Hour, false)
+        bad.baseURL = srv.URL
+        if _, err := bad.CreateAuthKey(context.Background()); err == nil {
+                t.Fatal("wrong client secret accepted")
+        }
+}
+
+func TestConfigRequiresTailscaleCredentials(t *testing.T) {
+        t.Setenv("TRS_ENROLL_KEY", "k")
+        t.Setenv("TRS_ADMIN_KEY", "a")
+        t.Setenv("TRS_DRY_RUN", "false")
+        os.Unsetenv("TRS_TS_API_TOKEN")
+        os.Unsetenv("TRS_TS_OAUTH_CLIENT_ID")
+        os.Unsetenv("TRS_TS_OAUTH_CLIENT_SECRET")
+        if _, err := LoadConfig(); err == nil {
+                t.Fatal("expected error without Tailscale credentials")
+        }
+        t.Setenv("TRS_TS_OAUTH_CLIENT_ID", "k123")
+        t.Setenv("TRS_TS_OAUTH_CLIENT_SECRET", "s456")
+        if _, err := LoadConfig(); err != nil {
+                t.Fatalf("OAuth credentials should be sufficient: %v", err)
         }
 }
