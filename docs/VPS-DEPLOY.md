@@ -13,7 +13,21 @@ Rôles prévus sur le VPS :
 
 ## 1. Serveur d'enrôlement (port 8446)
 
-### 1.1 Préparer le token API Tailscale
+### 1.1 Préparer les identifiants Tailscale (recommandé : client OAuth)
+
+**Option recommandée — client OAuth (n'expire jamais).** Les tokens API
+classiques expirent au maximum après 90 jours ; un client OAuth n'expire pas
+tant qu'il n'est pas révoqué, et le serveur obtient lui-même des jetons
+courts via le flux `client_credentials`.
+
+1. Ouvrir https://login.tailscale.com/admin/settings/oauth → *Generate OAuth
+   client* (scope : **Devices — Core**, c'est suffisant pour créer des clés
+   d'auth et supprimer des machines).
+2. Noter le `client id` (`k...` ; 18+ caractères) et le `client secret`
+   (`tskey-client-...`) : ils vont dans la config du serveur (jamais côté
+   PC clients).
+
+**Option classique — token API** (à renouveler tous les 90 jours) :
 
 1. Ouvrir https://login.tailscale.com/admin/settings/keys → *Generate API
    access token* (scope : devices — core).
@@ -44,7 +58,11 @@ sudo tee /etc/default/technicremote-enrollment >/dev/null <<'EOF'
 TRS_LISTEN=127.0.0.1:8446
 TRS_ENROLL_KEY=TR-CHANGEZ-MOI
 TRS_ADMIN_KEY=CHANGEZ-MOI-AUSSI
-TRS_TS_API_TOKEN=tskey-api-...
+# Option OAuth (recommandé, n'expire pas) :
+TRS_TS_OAUTH_CLIENT_ID=k1234567890abcdef
+TRS_TS_OAUTH_CLIENT_SECRET=tskey-client-...
+# ...ou option token API (à renouveler tous les 90 jours) :
+# TRS_TS_API_TOKEN=tskey-api-...
 TRS_TAILNET=VOTRE-TAILNET.ts.net
 TRS_DB_PATH=/var/lib/technicremote-enrollment/devices.json
 EOF
@@ -134,7 +152,7 @@ au lieu des DERP officiels — toujours chiffré de bout en bout.
 - Clé maîtresse fuite → changer `TRS_ENROLL_KEY` sur le VPS
   (`systemctl restart technicremote-enrollment`) et redistribuer les
   installateurs. Les machines déjà enrôlées ne dépendent **pas** de cette clé.
-- Token API Tailscale → changer `TRS_TS_API_TOKEN` et redémarrer.
+- Identifiants Tailscale → changer `TRS_TS_API_TOKEN` ou les variables OAuth (`TRS_TS_OAUTH_CLIENT_ID`/`TRS_TS_OAUTH_CLIENT_SECRET`, jamais expirées) et redémarrer.
 - Une machine peut être révoquée immédiatement :
   `POST /v1/admin/devices/<id>/revoke` (ou supprimer l'entrée dans
   https://login.tailscale.com/admin/machines).
