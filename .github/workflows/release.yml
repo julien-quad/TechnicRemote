@@ -127,8 +127,8 @@ jobs:
           KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD || 'tailremote-ci-temp' }}
         run: |
           if [[ -z "$MACOS_CERT_P12" || -z "$MACOS_CERT_PASSWORD" ]]; then
-            echo "::error::Missing required macOS signing secrets (MACOS_CERT_P12 / MACOS_CERT_PASSWORD)."
-            exit 1
+            echo "::notice::No macOS signing secrets - building UNSIGNED artifacts (fork mode)."
+            exit 0
           fi
           KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
           CERT_PATH="$RUNNER_TEMP/cert.p12"
@@ -149,8 +149,8 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           if [[ -z "$APPLE_ID" || -z "$APPLE_TEAM_ID" || -z "$APPLE_APP_PASSWORD" ]]; then
-            echo "::error::Missing required Apple notarization secrets (APPLE_ID / APPLE_TEAM_ID / APPLE_APP_PASSWORD)."
-            exit 1
+            echo "::notice::No Apple notarization secrets - skipping (unsigned mode)."
+            exit 0
           fi
           xcrun notarytool store-credentials tailremote-ci \
             --apple-id "$APPLE_ID" \
